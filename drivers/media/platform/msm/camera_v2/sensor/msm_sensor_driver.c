@@ -1,4 +1,4 @@
-/* Copyright (c) 2013-2015,2017 The Linux Foundation. All rights reserved.
+/* Copyright (c) 2013-2015, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -12,17 +12,12 @@
 
 #define SENSOR_DRIVER_I2C "camera"
 /* Header file declaration */
+#include <media/msm_cam_sensor.h>
 #include "msm_sensor.h"
 #include "msm_sd.h"
 #include "camera.h"
 #include "msm_cci.h"
 #include "msm_camera_dt_util.h"
-
-#ifdef VENDOR_EDIT
-//added by zhangxiaowei@camera 20150331 for product informatio
-#include <linux/project_info.h>
-#endif /* VENDOR_EDIT */
-
 
 /* Logging macro */
 #undef CDBG
@@ -32,8 +27,45 @@
 
 static struct v4l2_file_operations msm_sensor_v4l2_subdev_fops;
 
+static uint8_t g_front_camera_lot_id[MSM_OTP_FRONT_CAMERA_ID_BUFF_SIZE];
+static uint8_t g_rear_camera_lot_id[MSM_OTP_REAR_CAMERA_ID_BUFF_SIZE];
+
+extern int msm_get_otp_data(uint8_t*, uint32_t, uint16_t);
+
+static ssize_t fcid_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return snprintf(buf, 33, "%s", g_front_camera_lot_id);
+}
+
+static ssize_t bcid_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	return snprintf(buf, 17, "%s", g_rear_camera_lot_id);
+}
+
+static DEVICE_ATTR(fcid, S_IRUGO, fcid_show, NULL);
+static DEVICE_ATTR(bcid, S_IRUGO, bcid_show, NULL);
+
 /* Static declaration */
 static struct msm_sensor_ctrl_t *g_sctrl[MAX_CAMERAS];
+/* Get camerainfo struct */
+struct msm_camera_sensor_slave_info *msm_get_camera_slave_info
+			(enum msm_sensor_camera_id_t cam_id)
+{
+	if (g_sctrl[cam_id] == NULL) {
+		pr_err("%s: g_sctrl[%d] is NULL\n", __func__, cam_id);
+		return NULL;
+	}
+	return g_sctrl[cam_id]->sensordata->cam_slave_info;
+}
+
+int msm_sensor_power_onoff(int onoff)
+{
+	if (onoff)
+		return msm_sensor_power_up(g_sctrl[0]);
+	else
+		return msm_sensor_power_down(g_sctrl[0]);
+}
+EXPORT_SYMBOL(msm_sensor_power_onoff);
 
 static int msm_sensor_platform_remove(struct platform_device *pdev)
 {
@@ -109,11 +141,7 @@ static int32_t msm_sensor_driver_create_i2c_v4l_subdev
 	s_ctrl->msm_sd.sd.entity.name =	s_ctrl->msm_sd.sd.name;
 	s_ctrl->sensordata->sensor_info->session_id = session_id;
 	s_ctrl->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x3;
-	rc = msm_sd_register(&s_ctrl->msm_sd);
-	if (rc < 0) {
-		pr_err("failed: msm_sd_register rc %d", rc);
-		return rc;
-	}
+	msm_sd_register(&s_ctrl->msm_sd);
 	CDBG("%s:%d\n", __func__, __LINE__);
 	return rc;
 }
@@ -143,11 +171,7 @@ static int32_t msm_sensor_driver_create_v4l_subdev
 	s_ctrl->msm_sd.sd.entity.group_id = MSM_CAMERA_SUBDEV_SENSOR;
 	s_ctrl->msm_sd.sd.entity.name = s_ctrl->msm_sd.sd.name;
 	s_ctrl->msm_sd.close_seq = MSM_SD_CLOSE_2ND_CATEGORY | 0x3;
-	rc = msm_sd_register(&s_ctrl->msm_sd);
-	if (rc < 0) {
-		pr_err("failed: msm_sd_register rc %d", rc);
-		return rc;
-	}
+	msm_sd_register(&s_ctrl->msm_sd);
 	msm_sensor_v4l2_subdev_fops = v4l2_subdev_fops;
 #ifdef CONFIG_COMPAT
 	msm_sensor_v4l2_subdev_fops.compat_ioctl32 =
@@ -192,14 +216,36 @@ static int32_t msm_sensor_fill_eeprom_subdevid_by_name(
 
 	CDBG("Try to find eeprom subdev for %s\n",
 			s_ctrl->sensordata->eeprom_name);
-	p = of_get_property(of_node, "qcom,eeprom-src", &count);
+
+	/* MOD-S: 20150512, For analyzing qcom,eeprom-src-s5k3m2 in dts */
+	/* p = of_get_property(of_node, "qcom,eeprom-src", &count); */
+	if (!strncmp(s_ctrl->sensordata->eeprom_name,
+		"s5k3m2_ofilm", 12)) {
+		p = of_get_property(of_node,
+		"qcom,eeprom-src-s5k3m2", &count);
+	} else {
+		p = of_get_property(of_node, "qcom,eeprom-src", &count);
+	}
+	/* MOD-E: 20150512, For analyzing qcom,eeprom-src-s5k3m2 in dts */
+
 	if (!p || !count)
 		return 0;
 
 	count /= sizeof(uint32_t);
 	for (i = 0; i < count; i++) {
 		eeprom_name = NULL;
-		src_node = of_parse_phandle(of_node, "qcom,eeprom-src", i);
+
+		/* MOD-S: 20150512,analyzing qcom,eeprom-src-s5k3m2 in dts */
+		if (!strncmp(s_ctrl->sensordata->eeprom_name,
+			"s5k3m2_ofilm", 12)) {
+			src_node = of_parse_phandle(of_node,
+			"qcom,eeprom-src-s5k3m2", i);
+		} else {
+			src_node = of_parse_phandle(of_node,
+			"qcom,eeprom-src", i);
+		}
+		/* MOD-E: 20150512,analyzing qcom,eeprom-src-s5k3m2 in dts */
+
 		if (!src_node) {
 			pr_err("eeprom src node NULL\n");
 			continue;
@@ -421,11 +467,17 @@ static int32_t msm_sensor_create_pd_settings(void *setting,
 
 #ifdef CONFIG_COMPAT
 	if (is_compat_task()) {
-		rc = msm_sensor_get_pw_settings_compat(
-			pd, pu, size_down);
-		if (rc < 0) {
-			pr_err("failed");
-			return -EFAULT;
+		int i = 0;
+		struct msm_sensor_power_setting32 *power_setting_iter =
+		(struct msm_sensor_power_setting32 *)compat_ptr((
+		(struct msm_camera_sensor_slave_info32 *)setting)->
+		power_setting_array.power_setting);
+
+		for (i = 0; i < size_down; i++) {
+			pd[i].config_val = power_setting_iter[i].config_val;
+			pd[i].delay = power_setting_iter[i].delay;
+			pd[i].seq_type = power_setting_iter[i].seq_type;
+			pd[i].seq_val = power_setting_iter[i].seq_val;
 		}
 	} else
 #endif
@@ -467,7 +519,7 @@ static int32_t msm_sensor_get_power_down_settings(void *setting,
 	/* Allocate memory for power down setting */
 	pd = kzalloc(sizeof(*pd) * size_down, GFP_KERNEL);
 	if (!pd) {
-		pr_err("failed: no memory power_setting %pK", pd);
+		pr_err("failed: no memory power_setting %p", pd);
 		return -EFAULT;
 	}
 
@@ -534,7 +586,7 @@ static int32_t msm_sensor_get_power_up_settings(void *setting,
 	/* Allocate memory for power up setting */
 	pu = kzalloc(sizeof(*pu) * size, GFP_KERNEL);
 	if (!pu) {
-		pr_err("failed: no memory power_setting %pK", pu);
+		pr_err("failed: no memory power_setting %p", pu);
 		return -ENOMEM;
 	}
 
@@ -591,7 +643,6 @@ static int32_t msm_sensor_get_power_settings(void *setting,
 		power_info);
 	if (rc < 0) {
 		pr_err("failed");
-		kfree(power_info->power_setting);
 		return -EINVAL;
 	}
 	return rc;
@@ -632,6 +683,8 @@ static void msm_sensor_fill_sensor_info(struct msm_sensor_ctrl_t *s_ctrl,
 
 	strlcpy(entity_name, s_ctrl->msm_sd.sd.entity.name, MAX_SENSOR_NAME);
 }
+/* camerainfo struct */
+extern struct msm_camera_sensor_slave_info *camera_slave_info[MAX_CAMERAS];
 
 /* static function definition */
 int32_t msm_sensor_driver_probe(void *setting,
@@ -647,14 +700,14 @@ int32_t msm_sensor_driver_probe(void *setting,
 
 	/* Validate input parameters */
 	if (!setting) {
-		pr_err("failed: slave_info %pK", setting);
+		pr_err("failed: slave_info %p", setting);
 		return -EINVAL;
 	}
 
 	/* Allocate memory for slave info */
 	slave_info = kzalloc(sizeof(*slave_info), GFP_KERNEL);
 	if (!slave_info) {
-		pr_err("failed: no memory slave_info %pK", slave_info);
+		pr_err("failed: no memory slave_info %p", slave_info);
 		return -ENOMEM;
 	}
 #ifdef CONFIG_COMPAT
@@ -662,7 +715,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 		struct msm_camera_sensor_slave_info32 *slave_info32 =
 			kzalloc(sizeof(*slave_info32), GFP_KERNEL);
 		if (!slave_info32) {
-			pr_err("failed: no memory for slave_info32 %pK\n",
+			pr_err("failed: no memory for slave_info32 %p\n",
 				slave_info32);
 			rc = -ENOMEM;
 			goto free_slave_info;
@@ -727,21 +780,6 @@ int32_t msm_sensor_driver_probe(void *setting,
 		}
 	}
 
-	if (strlen(slave_info->sensor_name) >= MAX_SENSOR_NAME ||
-		strlen(slave_info->eeprom_name) >= MAX_SENSOR_NAME ||
-		strlen(slave_info->actuator_name) >= MAX_SENSOR_NAME ||
-		strlen(slave_info->ois_name) >= MAX_SENSOR_NAME) {
-		pr_err("failed: name len greater than 32.\n");
-		pr_err("sensor name len:%zu, eeprom name len: %zu.\n",
-			strlen(slave_info->sensor_name),
-			strlen(slave_info->eeprom_name));
-		pr_err("actuator name len: %zu, ois name len:%zu.\n",
-			strlen(slave_info->actuator_name),
-			strlen(slave_info->ois_name));
-		rc = -EINVAL;
-		goto free_slave_info;
-	}
-
 	/* Print slave info */
 	CDBG("camera id %d Slave addr 0x%X addr_type %d\n",
 		slave_info->camera_id, slave_info->slave_addr,
@@ -753,6 +791,10 @@ int32_t msm_sensor_driver_probe(void *setting,
 	CDBG("power up size %d power down size %d\n",
 		slave_info->power_setting_array.size,
 		slave_info->power_setting_array.size_down);
+#ifndef LETV_SINGLE_MODULE_VENDOR
+	CDBG("sensor_id 0x%x", slave_info->sensor_id_info.sensor_id);
+	CDBG("module_id 0x%x", slave_info->sensor_id_info.module_id);
+#endif
 
 	if (slave_info->is_init_params_valid) {
 		CDBG("position %d",
@@ -772,13 +814,13 @@ int32_t msm_sensor_driver_probe(void *setting,
 	/* Extract s_ctrl from camera id */
 	s_ctrl = g_sctrl[slave_info->camera_id];
 	if (!s_ctrl) {
-		pr_err("failed: s_ctrl %pK for camera_id %d", s_ctrl,
+		pr_err("failed: s_ctrl %p for camera_id %d", s_ctrl,
 			slave_info->camera_id);
 		rc = -EINVAL;
 		goto free_slave_info;
 	}
 
-	CDBG("s_ctrl[%d] %pK", slave_info->camera_id, s_ctrl);
+	CDBG("s_ctrl[%d] %p", slave_info->camera_id, s_ctrl);
 
 	if (s_ctrl->is_probe_succeed == 1) {
 		/*
@@ -813,8 +855,9 @@ int32_t msm_sensor_driver_probe(void *setting,
 
 	camera_info = kzalloc(sizeof(struct msm_camera_slave_info), GFP_KERNEL);
 	if (!camera_info) {
-		pr_err("failed: no memory slave_info %pK", camera_info);
-		goto free_power_settings;
+		pr_err("failed: no memory slave_info %p", camera_info);
+		goto free_slave_info;
+
 	}
 
 	s_ctrl->sensordata->slave_info = camera_info;
@@ -824,11 +867,14 @@ int32_t msm_sensor_driver_probe(void *setting,
 	camera_info->sensor_id_reg_addr =
 		slave_info->sensor_id_info.sensor_id_reg_addr;
 	camera_info->sensor_id = slave_info->sensor_id_info.sensor_id;
+#ifndef LETV_SINGLE_MODULE_VENDOR
+	camera_info->camera_id = slave_info->camera_id;
+	camera_info->module_id = slave_info->sensor_id_info.module_id;
+#endif
 	camera_info->sensor_id_mask = slave_info->sensor_id_info.sensor_id_mask;
-
 	/* Fill CCI master, slave address and CCI default params */
 	if (!s_ctrl->sensor_i2c_client) {
-		pr_err("failed: sensor_i2c_client %pK",
+		pr_err("failed: sensor_i2c_client %p",
 			s_ctrl->sensor_i2c_client);
 		rc = -EINVAL;
 		goto free_camera_info;
@@ -841,7 +887,7 @@ int32_t msm_sensor_driver_probe(void *setting,
 
 	cci_client = s_ctrl->sensor_i2c_client->cci_client;
 	if (!cci_client) {
-		pr_err("failed: cci_client %pK", cci_client);
+		pr_err("failed: cci_client %p", cci_client);
 		goto free_camera_info;
 	}
 	cci_client->cci_i2c_master = s_ctrl->cci_i2c_master;
@@ -913,6 +959,12 @@ int32_t msm_sensor_driver_probe(void *setting,
 	pr_err("%s probe succeeded", slave_info->sensor_name);
 
 	/*
+	  Set probe succeeded flag to 1 so that no other camera shall
+	 * probed on this slot
+	 */
+	s_ctrl->is_probe_succeed = 1;
+
+	/*
 	 * Update the subdevice id of flash-src based on availability in kernel.
 	 */
 	if (slave_info->is_flash_supported == 0) {
@@ -960,26 +1012,15 @@ int32_t msm_sensor_driver_probe(void *setting,
 	s_ctrl->sensordata->cam_slave_info = slave_info;
 
 	msm_sensor_fill_sensor_info(s_ctrl, probed_info, entity_name);
-	#ifdef VENDOR_EDIT	
-    //added by zhangxiaowei@camera 20150331 for product informatio		
-	push_component_info(F_CAMERA, "OV5648", "Omnivision");	
-	push_component_info(R_CAMERA, "OV13860", "Omnivision");
-	#endif /* VENDOR_EDIT */
+	/* Save sensor info into camerainfo struct */
+	camera_slave_info[slave_info->sensor_init_params.position] = slave_info;
 
-	/*
-	 * Set probe succeeded flag to 1 so that no other camera shall
-	 * probed on this slot
-	 */
-	s_ctrl->is_probe_succeed = 1;
 	return rc;
 
 camera_power_down:
 	s_ctrl->func_tbl->sensor_power_down(s_ctrl);
 free_camera_info:
 	kfree(camera_info);
-free_power_settings:
-	kfree(s_ctrl->sensordata->power_info.power_setting);
-	kfree(s_ctrl->sensordata->power_info.power_down_setting);
 free_slave_info:
 	kfree(slave_info);
 	return rc;
@@ -996,7 +1037,7 @@ static int32_t msm_sensor_driver_get_gpio_data(
 
 	/* Validate input paramters */
 	if (!sensordata || !of_node) {
-		pr_err("failed: invalid params sensordata %pK of_node %pK",
+		pr_err("failed: invalid params sensordata %p of_node %p",
 			sensordata, of_node);
 		return -EINVAL;
 	}
@@ -1179,7 +1220,7 @@ static int32_t msm_sensor_driver_parse(struct msm_sensor_ctrl_t *s_ctrl)
 	s_ctrl->sensor_i2c_client = kzalloc(sizeof(*s_ctrl->sensor_i2c_client),
 		GFP_KERNEL);
 	if (!s_ctrl->sensor_i2c_client) {
-		pr_err("failed: no memory sensor_i2c_client %pK",
+		pr_err("failed: no memory sensor_i2c_client %p",
 			s_ctrl->sensor_i2c_client);
 		return -ENOMEM;
 	}
@@ -1188,7 +1229,7 @@ static int32_t msm_sensor_driver_parse(struct msm_sensor_ctrl_t *s_ctrl)
 	s_ctrl->msm_sensor_mutex = kzalloc(sizeof(*s_ctrl->msm_sensor_mutex),
 		GFP_KERNEL);
 	if (!s_ctrl->msm_sensor_mutex) {
-		pr_err("failed: no memory msm_sensor_mutex %pK",
+		pr_err("failed: no memory msm_sensor_mutex %p",
 			s_ctrl->msm_sensor_mutex);
 		goto FREE_SENSOR_I2C_CLIENT;
 	}
@@ -1217,7 +1258,7 @@ static int32_t msm_sensor_driver_parse(struct msm_sensor_ctrl_t *s_ctrl)
 
 	/* Store sensor control structure in static database */
 	g_sctrl[s_ctrl->id] = s_ctrl;
-	CDBG("g_sctrl[%d] %pK", s_ctrl->id, g_sctrl[s_ctrl->id]);
+	CDBG("g_sctrl[%d] %p", s_ctrl->id, g_sctrl[s_ctrl->id]);
 
 	return rc;
 
@@ -1237,12 +1278,13 @@ FREE_SENSOR_I2C_CLIENT:
 static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 {
 	int32_t rc = 0;
+	int err=0;
 	struct msm_sensor_ctrl_t *s_ctrl = NULL;
 
 	/* Create sensor control structure */
 	s_ctrl = kzalloc(sizeof(*s_ctrl), GFP_KERNEL);
 	if (!s_ctrl) {
-		pr_err("failed: no memory s_ctrl %pK", s_ctrl);
+		pr_err("failed: no memory s_ctrl %p", s_ctrl);
 		return -ENOMEM;
 	}
 
@@ -1264,6 +1306,40 @@ static int32_t msm_sensor_driver_platform_probe(struct platform_device *pdev)
 
 	/* Fill device in power info */
 	s_ctrl->sensordata->power_info.dev = &pdev->dev;
+
+	if (!strncmp(pdev->name, "0.qcom,camera",
+		strlen("0.qcom,camera"))) {
+		err = sysfs_create_file(&pdev->dev.kobj,& dev_attr_bcid.attr);
+		if (err) {
+			dev_err(&pdev->dev, "Failed to create REAR sensor sysfs files: %d\n", err);
+		}
+
+		memset(g_rear_camera_lot_id,
+			0, MSM_OTP_REAR_CAMERA_ID_BUFF_SIZE);
+
+		err = msm_get_otp_data(g_rear_camera_lot_id,
+			MSM_OTP_REAR_CAMERA_ID_BUFF_SIZE, OTP_REAR_CAMERA_ID);
+		if (err < 0) {
+			pr_err("failed: get rear camera %s : err %d", pdev->name, err);
+		}
+	} else if (!strncmp(pdev->name, "2.qcom,camera",
+		strlen("2.qcom,camera"))) {
+		err = sysfs_create_file(&pdev->dev.kobj,&dev_attr_fcid.attr);
+		if (err) {
+			dev_err(&pdev->dev, "Failed to create FRONT sensor sysfs files: %d\n", err);
+		}
+
+		memset(g_front_camera_lot_id, 0,
+			MSM_OTP_FRONT_CAMERA_ID_BUFF_SIZE);
+
+		err = msm_get_otp_data(g_front_camera_lot_id,
+			MSM_OTP_FRONT_CAMERA_ID_BUFF_SIZE, OTP_FRONT_CAMERA_ID);
+		if (err < 0) {
+			pr_err("failed: get front camera %s : otp data err %d", pdev->name, err);
+		}
+	} else
+		pr_err("%s: failed UNKNOWN DEVICE", __func__);
+
 	return rc;
 FREE_S_CTRL:
 	kfree(s_ctrl);
@@ -1287,7 +1363,7 @@ static int32_t msm_sensor_driver_i2c_probe(struct i2c_client *client,
 	/* Create sensor control structure */
 	s_ctrl = kzalloc(sizeof(*s_ctrl), GFP_KERNEL);
 	if (!s_ctrl) {
-		pr_err("failed: no memory s_ctrl %pK", s_ctrl);
+		pr_err("failed: no memory s_ctrl %p", s_ctrl);
 		return -ENOMEM;
 	}
 

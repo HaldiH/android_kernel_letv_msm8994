@@ -20,8 +20,11 @@
 
 #undef CDBG
 #define CDBG(fmt, args...) pr_debug(fmt, ##args)
+//#define CDBG(fmt, args...) printk(fmt, ##args)
+
 
 static struct v4l2_file_operations msm_sensor_v4l2_subdev_fops;
+
 static void msm_sensor_adjust_mclk(struct msm_camera_power_ctrl_t *ctrl)
 {
 	int idx;
@@ -439,7 +442,7 @@ int msm_sensor_power_down(struct msm_sensor_ctrl_t *s_ctrl)
 	struct msm_camera_i2c_client *sensor_i2c_client;
 
 	if (!s_ctrl) {
-		pr_err("%s:%d failed: s_ctrl %pK\n",
+		pr_err("%s:%d failed: s_ctrl %p\n",
 			__func__, __LINE__, s_ctrl);
 		return -EINVAL;
 	}
@@ -449,7 +452,7 @@ int msm_sensor_power_down(struct msm_sensor_ctrl_t *s_ctrl)
 	sensor_i2c_client = s_ctrl->sensor_i2c_client;
 
 	if (!power_info || !sensor_i2c_client) {
-		pr_err("%s:%d failed: power_info %pK sensor_i2c_client %pK\n",
+		pr_err("%s:%d failed: power_info %p sensor_i2c_client %p\n",
 			__func__, __LINE__, power_info, sensor_i2c_client);
 		return -EINVAL;
 	}
@@ -467,7 +470,7 @@ int msm_sensor_power_up(struct msm_sensor_ctrl_t *s_ctrl)
 	uint32_t retry = 0;
 
 	if (!s_ctrl) {
-		pr_err("%s:%d failed: %pK\n",
+		pr_err("%s:%d failed: %p\n",
 			__func__, __LINE__, s_ctrl);
 		return -EINVAL;
 	}
@@ -479,7 +482,7 @@ int msm_sensor_power_up(struct msm_sensor_ctrl_t *s_ctrl)
 
 	if (!power_info || !sensor_i2c_client || !slave_info ||
 		!sensor_name) {
-		pr_err("%s:%d failed: %pK %pK %pK %pK\n",
+		pr_err("%s:%d failed: %p %p %p %p\n",
 			__func__, __LINE__, power_info,
 			sensor_i2c_client, slave_info, sensor_name);
 		return -EINVAL;
@@ -525,7 +528,6 @@ static uint16_t msm_sensor_id_by_mask(struct msm_sensor_ctrl_t *s_ctrl,
 	}
 	return sensor_id;
 }
-
 int msm_sensor_match_id(struct msm_sensor_ctrl_t *s_ctrl)
 {
 	int rc = 0;
@@ -533,26 +535,30 @@ int msm_sensor_match_id(struct msm_sensor_ctrl_t *s_ctrl)
 	struct msm_camera_i2c_client *sensor_i2c_client;
 	struct msm_camera_slave_info *slave_info;
 	const char *sensor_name;
-
+#ifndef LETV_SINGLE_MODULE_VENDOR
+	uint8_t camera_id = 0;
+	uint8_t module_id = 0;
+	uint8_t moduleid_otp_buf[MSM_OTP_REAR_CAMERA_MODULE_ID_BUFF_SIZE];
+#endif
 	if (!s_ctrl) {
-		pr_err("%s:%d failed: %pK\n",
+		pr_err("%s:%d failed: %p\n",
 			__func__, __LINE__, s_ctrl);
 		return -EINVAL;
 	}
 	sensor_i2c_client = s_ctrl->sensor_i2c_client;
 	slave_info = s_ctrl->sensordata->slave_info;
 	sensor_name = s_ctrl->sensordata->sensor_name;
-
+#ifndef LETV_SINGLE_MODULE_VENDOR
+	camera_id = s_ctrl->sensordata->slave_info->camera_id;
+	module_id = s_ctrl->sensordata->slave_info->module_id;
+#endif
 	if (!sensor_i2c_client || !slave_info || !sensor_name) {
-		pr_err("%s:%d failed: %pK %pK %pK\n",
+		pr_err("%s:%d failed: %p %p %p\n",
 			__func__, __LINE__, sensor_i2c_client, slave_info,
 			sensor_name);
 		return -EINVAL;
 	}
-	#ifdef VENDOR_EDIT
-	//liuyan 2016/2/1 add, switch wechat video talk and camera
-    msleep(5);
-    #endif
+
 	rc = sensor_i2c_client->i2c_func_tbl->i2c_read(
 		sensor_i2c_client, slave_info->sensor_id_reg_addr,
 		&chipid, MSM_CAMERA_I2C_WORD_DATA);
@@ -560,13 +566,71 @@ int msm_sensor_match_id(struct msm_sensor_ctrl_t *s_ctrl)
 		pr_err("%s: %s: read id failed\n", __func__, sensor_name);
 		return rc;
 	}
-
 	CDBG("%s: read id: 0x%x expected id 0x%x:\n", __func__, chipid,
 		slave_info->sensor_id);
 	if (msm_sensor_id_by_mask(s_ctrl, chipid) != slave_info->sensor_id) {
 		pr_err("msm_sensor_match_id chip id doesnot match\n");
 		return -ENODEV;
 	}
+#ifndef LETV_SINGLE_MODULE_VENDOR
+	if (CAMERA_0 == camera_id) {
+#ifndef LETV_SUPPORT_DESIGNED_SENSOR
+		if (strcmp("imx214", sensor_name) &&
+			strcmp("imx214_ofilm", sensor_name) &&
+			/* ADD-S for 3m2 module id checking */
+			strcmp("s5k3m2_ofilm", sensor_name) &&
+			/* ADD-E for 3m2 module id checking */
+			strcmp("imx230_sunny", sensor_name) &&
+			strcmp("imx230", sensor_name)) {
+			pr_err("%s:Err unknown sensor %s\n", __func__,
+				sensor_name);
+			return rc;
+		}
+#endif
+		memset(moduleid_otp_buf, 0,
+			MSM_OTP_REAR_CAMERA_MODULE_ID_BUFF_SIZE);
+		rc = msm_get_otp_data(moduleid_otp_buf,
+			MSM_OTP_REAR_CAMERA_MODULE_ID_BUFF_SIZE,
+			OTP_REAR_CAMERA_MODULE_ID);
+	} else {
+#ifndef LETV_SUPPORT_DESIGNED_SENSOR
+		if (strcmp("ov4688", sensor_name) &&
+			strcmp("ov4688_sharp", sensor_name)) {
+			pr_err("%s:Err unknown sensor %s\n", __func__,
+				sensor_name);
+			return rc;
+		}
+#endif
+		memset(moduleid_otp_buf, 0,
+			MSM_OTP_REAR_CAMERA_MODULE_ID_BUFF_SIZE);
+		rc = msm_get_otp_data(moduleid_otp_buf,
+			MSM_OTP_FRONT_CAMERA_MODULE_ID_BUFF_SIZE,
+			OTP_FRONT_CAMERA_MODULE_ID);
+	}
+	pr_err("%s:%s module id: 0x%x expected id 0x%x:\n", __func__,
+		sensor_name, moduleid_otp_buf[0], module_id);
+#if 0
+	//For test module id begin
+	if(!strcmp("imx230_sunny", sensor_name) ||
+		!strcmp("imx230", sensor_name)){
+		moduleid_otp_buf[0] = 0x2;
+		pr_err("%s: It is %s, reset to 0x2\n", __func__,sensor_name);	
+		return rc;
+	}else if(!strcmp("ov4688_sharp", sensor_name)||
+	    !strcmp("ov4688", sensor_name)){
+	    moduleid_otp_buf[0] = 0x21;
+		pr_err("%s: It is %s, reset to 0x21 \n", __func__,sensor_name);	
+		return rc;
+
+	}
+	//For test module id end
+#endif
+	if (moduleid_otp_buf[0] != module_id) {
+		pr_err("msm_sensor_match_id module id doesnot match\n");
+		return -ENODEV;
+	}
+
+#endif
 	return rc;
 }
 
@@ -724,10 +788,7 @@ static int msm_sensor_config32(struct msm_sensor_ctrl_t *s_ctrl,
 			cdata->cfg.sensor_init_params.position,
 			cdata->cfg.sensor_init_params.sensor_mount_angle);
 		break;
-	case CFG_WRITE_I2C_ARRAY:
-	case CFG_WRITE_I2C_ARRAY_SYNC:
-	case CFG_WRITE_I2C_ARRAY_SYNC_BLOCK:
-	case CFG_WRITE_I2C_ARRAY_ASYNC: {
+	case CFG_WRITE_I2C_ARRAY: {
 		struct msm_camera_i2c_reg_setting32 conf_array32;
 		struct msm_camera_i2c_reg_setting conf_array;
 		struct msm_camera_i2c_reg_array *reg_setting = NULL;
@@ -779,24 +840,9 @@ static int msm_sensor_config32(struct msm_sensor_ctrl_t *s_ctrl,
 
 		conf_array.reg_setting = reg_setting;
 
-		if (CFG_WRITE_I2C_ARRAY == cdata->cfgtype)
-			rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
-				i2c_write_table(s_ctrl->sensor_i2c_client,
-				&conf_array);
-		else if (CFG_WRITE_I2C_ARRAY_ASYNC == cdata->cfgtype)
-			rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
-				i2c_write_table_async(s_ctrl->sensor_i2c_client,
-				&conf_array);
-		else if (CFG_WRITE_I2C_ARRAY_SYNC_BLOCK == cdata->cfgtype)
-			rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
-				i2c_write_table_sync_block(
-				s_ctrl->sensor_i2c_client,
-				&conf_array);
-		else
-			rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
-				i2c_write_table_sync(s_ctrl->sensor_i2c_client,
-				&conf_array);
-
+		rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
+			i2c_write_table(s_ctrl->sensor_i2c_client,
+			&conf_array);
 		kfree(reg_setting);
 		break;
 	}
@@ -1003,41 +1049,6 @@ static int msm_sensor_config32(struct msm_sensor_ctrl_t *s_ctrl,
 		break;
 	}
 
-	case CFG_SET_I2C_SYNC_PARAM: {
-		struct msm_camera_cci_ctrl cci_ctrl;
-
-		s_ctrl->sensor_i2c_client->cci_client->cid =
-			cdata->cfg.sensor_i2c_sync_params.cid;
-		s_ctrl->sensor_i2c_client->cci_client->id_map =
-			cdata->cfg.sensor_i2c_sync_params.csid;
-
-		CDBG("I2C_SYNC_PARAM CID:%d, line:%d delay:%d, cdid:%d\n",
-			s_ctrl->sensor_i2c_client->cci_client->cid,
-			cdata->cfg.sensor_i2c_sync_params.line,
-			cdata->cfg.sensor_i2c_sync_params.delay,
-			cdata->cfg.sensor_i2c_sync_params.csid);
-
-		cci_ctrl.cmd = MSM_CCI_SET_SYNC_CID;
-		cci_ctrl.cfg.cci_wait_sync_cfg.line =
-			cdata->cfg.sensor_i2c_sync_params.line;
-		cci_ctrl.cfg.cci_wait_sync_cfg.delay =
-			cdata->cfg.sensor_i2c_sync_params.delay;
-		cci_ctrl.cfg.cci_wait_sync_cfg.cid =
-			cdata->cfg.sensor_i2c_sync_params.cid;
-		cci_ctrl.cfg.cci_wait_sync_cfg.csid =
-			cdata->cfg.sensor_i2c_sync_params.csid;
-		rc = v4l2_subdev_call(s_ctrl->sensor_i2c_client->
-				cci_client->cci_subdev,
-				core, ioctl, VIDIOC_MSM_CCI_CFG, &cci_ctrl);
-		if (rc < 0) {
-			pr_err("%s: line %d rc = %d\n", __func__, __LINE__, rc);
-			rc = -EFAULT;
-			break;
-		}
-
-	}
-		break;
-
 	default:
 		rc = -EFAULT;
 		break;
@@ -1106,11 +1117,7 @@ int msm_sensor_config(struct msm_sensor_ctrl_t *s_ctrl, void __user *argp)
 			cdata->cfg.sensor_init_params.position,
 			cdata->cfg.sensor_init_params.sensor_mount_angle);
 		break;
-
-	case CFG_WRITE_I2C_ARRAY:
-	case CFG_WRITE_I2C_ARRAY_SYNC:
-	case CFG_WRITE_I2C_ARRAY_SYNC_BLOCK:
-	case CFG_WRITE_I2C_ARRAY_ASYNC: {
+	case CFG_WRITE_I2C_ARRAY: {
 		struct msm_camera_i2c_reg_setting conf_array;
 		struct msm_camera_i2c_reg_array *reg_setting = NULL;
 
@@ -1153,24 +1160,8 @@ int msm_sensor_config(struct msm_sensor_ctrl_t *s_ctrl, void __user *argp)
 		}
 
 		conf_array.reg_setting = reg_setting;
-		if (cdata->cfgtype == CFG_WRITE_I2C_ARRAY)
-			rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
-				i2c_write_table(s_ctrl->sensor_i2c_client,
-					&conf_array);
-		else if (CFG_WRITE_I2C_ARRAY_ASYNC == cdata->cfgtype)
-			rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
-				i2c_write_table_async(s_ctrl->sensor_i2c_client,
-					&conf_array);
-		else if (CFG_WRITE_I2C_ARRAY_SYNC_BLOCK == cdata->cfgtype)
-			rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
-				i2c_write_table_sync_block(
-					s_ctrl->sensor_i2c_client,
-					&conf_array);
-		else
-			rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->
-				i2c_write_table_sync(s_ctrl->sensor_i2c_client,
-					&conf_array);
-
+		rc = s_ctrl->sensor_i2c_client->i2c_func_tbl->i2c_write_table(
+			s_ctrl->sensor_i2c_client, &conf_array);
 		kfree(reg_setting);
 		break;
 	}
@@ -1443,42 +1434,6 @@ int msm_sensor_config(struct msm_sensor_ctrl_t *s_ctrl, void __user *argp)
 		}
 		break;
 	}
-
-	case CFG_SET_I2C_SYNC_PARAM: {
-		struct msm_camera_cci_ctrl cci_ctrl;
-
-		s_ctrl->sensor_i2c_client->cci_client->cid =
-			cdata->cfg.sensor_i2c_sync_params.cid;
-		s_ctrl->sensor_i2c_client->cci_client->id_map =
-			cdata->cfg.sensor_i2c_sync_params.csid;
-
-		CDBG("I2C_SYNC_PARAM CID:%d, line:%d delay:%d, cdid:%d\n",
-			s_ctrl->sensor_i2c_client->cci_client->cid,
-			cdata->cfg.sensor_i2c_sync_params.line,
-			cdata->cfg.sensor_i2c_sync_params.delay,
-			cdata->cfg.sensor_i2c_sync_params.csid);
-
-		cci_ctrl.cmd = MSM_CCI_SET_SYNC_CID;
-		cci_ctrl.cfg.cci_wait_sync_cfg.line =
-			cdata->cfg.sensor_i2c_sync_params.line;
-		cci_ctrl.cfg.cci_wait_sync_cfg.delay =
-			cdata->cfg.sensor_i2c_sync_params.delay;
-		cci_ctrl.cfg.cci_wait_sync_cfg.cid =
-			cdata->cfg.sensor_i2c_sync_params.cid;
-		cci_ctrl.cfg.cci_wait_sync_cfg.csid =
-			cdata->cfg.sensor_i2c_sync_params.csid;
-		rc = v4l2_subdev_call(s_ctrl->sensor_i2c_client->
-				cci_client->cci_subdev,
-				core, ioctl, VIDIOC_MSM_CCI_CFG, &cci_ctrl);
-		if (rc < 0) {
-			pr_err("%s: line %d rc = %d\n", __func__, __LINE__, rc);
-			rc = -EFAULT;
-			break;
-		}
-
-	}
-		break;
-
 	default:
 		rc = -EFAULT;
 		break;
@@ -1561,10 +1516,6 @@ static struct msm_camera_i2c_fn_t msm_sensor_cci_func_tbl = {
 		msm_camera_cci_i2c_write_table_w_microdelay,
 	.i2c_util = msm_sensor_cci_i2c_util,
 	.i2c_write_conf_tbl = msm_camera_cci_i2c_write_conf_tbl,
-	.i2c_write_table_async = msm_camera_cci_i2c_write_table_async,
-	.i2c_write_table_sync = msm_camera_cci_i2c_write_table_sync,
-	.i2c_write_table_sync_block = msm_camera_cci_i2c_write_table_sync_block,
-
 };
 
 static struct msm_camera_i2c_fn_t msm_sensor_qup_func_tbl = {
@@ -1576,9 +1527,6 @@ static struct msm_camera_i2c_fn_t msm_sensor_qup_func_tbl = {
 	.i2c_write_table_w_microdelay =
 		msm_camera_qup_i2c_write_table_w_microdelay,
 	.i2c_write_conf_tbl = msm_camera_qup_i2c_write_conf_tbl,
-	.i2c_write_table_async = msm_camera_qup_i2c_write_table,
-	.i2c_write_table_sync = msm_camera_qup_i2c_write_table,
-	.i2c_write_table_sync_block = msm_camera_qup_i2c_write_table,
 };
 
 int32_t msm_sensor_platform_probe(struct platform_device *pdev,
@@ -1591,7 +1539,7 @@ int32_t msm_sensor_platform_probe(struct platform_device *pdev,
 	uint32_t session_id;
 	unsigned long mount_pos = 0;
 	s_ctrl->pdev = pdev;
-	CDBG("%s called data %pK\n", __func__, data);
+	CDBG("%s called data %p\n", __func__, data);
 	CDBG("%s pdev name %s\n", __func__, pdev->id_entry->name);
 	if (pdev->dev.of_node) {
 		rc = msm_sensor_get_dt_data(pdev->dev.of_node, s_ctrl);
@@ -1614,7 +1562,6 @@ int32_t msm_sensor_platform_probe(struct platform_device *pdev,
 	cci_client->cci_i2c_master = s_ctrl->cci_i2c_master;
 	cci_client->sid =
 		s_ctrl->sensordata->slave_info->sensor_slave_addr >> 1;
-	cci_client->cid = 0;
 	cci_client->retries = 3;
 	cci_client->id_map = 0;
 	if (!s_ctrl->func_tbl)
@@ -1813,13 +1760,13 @@ int32_t msm_sensor_init_default_params(struct msm_sensor_ctrl_t *s_ctrl)
 
 	/* Validate input parameters */
 	if (!s_ctrl) {
-		pr_err("%s:%d failed: invalid params s_ctrl %pK\n", __func__,
+		pr_err("%s:%d failed: invalid params s_ctrl %p\n", __func__,
 			__LINE__, s_ctrl);
 		return -EINVAL;
 	}
 
 	if (!s_ctrl->sensor_i2c_client) {
-		pr_err("%s:%d failed: invalid params sensor_i2c_client %pK\n",
+		pr_err("%s:%d failed: invalid params sensor_i2c_client %p\n",
 			__func__, __LINE__, s_ctrl->sensor_i2c_client);
 		return -EINVAL;
 	}
@@ -1828,7 +1775,7 @@ int32_t msm_sensor_init_default_params(struct msm_sensor_ctrl_t *s_ctrl)
 	s_ctrl->sensor_i2c_client->cci_client = kzalloc(sizeof(
 		struct msm_camera_cci_client), GFP_KERNEL);
 	if (!s_ctrl->sensor_i2c_client->cci_client) {
-		pr_err("%s:%d failed: no memory cci_client %pK\n", __func__,
+		pr_err("%s:%d failed: no memory cci_client %p\n", __func__,
 			__LINE__, s_ctrl->sensor_i2c_client->cci_client);
 		return -ENOMEM;
 	}
@@ -1862,7 +1809,7 @@ int32_t msm_sensor_init_default_params(struct msm_sensor_ctrl_t *s_ctrl)
 	/* Initialize clock info */
 	clk_info = kzalloc(sizeof(cam_8974_clk_info), GFP_KERNEL);
 	if (!clk_info) {
-		pr_err("%s:%d failed no memory clk_info %pK\n", __func__,
+		pr_err("%s:%d failed no memory clk_info %p\n", __func__,
 			__LINE__, clk_info);
 		rc = -ENOMEM;
 		goto FREE_CCI_CLIENT;

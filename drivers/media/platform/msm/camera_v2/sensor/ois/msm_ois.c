@@ -1,4 +1,4 @@
-/* Copyright (c) 2014-2015, 2017 The Linux Foundation. All rights reserved.
+/* Copyright (c) 2014 - 2015, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -16,26 +16,44 @@
 #include "msm_sd.h"
 #include "msm_ois.h"
 #include "msm_cci.h"
+#include "msm_camera_io_util.h"
+#include <linux/gpio.h>
+#include <linux/of_gpio.h>
+#include <linux/delay.h>
+#include <linux/interrupt.h>
+
+#include <linux/workqueue.h>
+#include <linux/kernel.h>
+#include "ois_interface.h"
+
+#include <linux/workqueue.h>
+#include <linux/kernel.h>
+#include "ois_interface.h"
 
 DEFINE_MSM_MUTEX(msm_ois_mutex);
-/*#define MSM_OIS_DEBUG*/
+//#define MSM_OIS_DEBUG
 #undef CDBG
 #ifdef MSM_OIS_DEBUG
-#define CDBG(fmt, args...) pr_err(fmt, ##args)
+#define CDBG(fmt, args...) printk(fmt, ##args)
 #else
 #define CDBG(fmt, args...) pr_debug(fmt, ##args)
 #endif
 
-#define MAX_POLL_COUNT 100
+#define OISDBG(fmt, args...) pr_err(fmt, ##args)
 
+#define MAX_POLL_COUNT 100
 static struct v4l2_file_operations msm_ois_v4l2_subdev_fops;
 static int32_t msm_ois_power_up(struct msm_ois_ctrl_t *o_ctrl);
 static int32_t msm_ois_power_down(struct msm_ois_ctrl_t *o_ctrl);
 
 static struct i2c_driver msm_ois_i2c_driver;
 
-static int32_t msm_ois_write_settings(struct msm_ois_ctrl_t *o_ctrl,
-	uint16_t size, struct reg_settings_ois_t *settings)
+
+/*
+
+static int32_t msm_ois_write_settings
+		(struct msm_ois_ctrl_t *o_ctrl, uint16_t size,
+		struct reg_settings_ois_t *settings)
 {
 	int32_t rc = -EFAULT;
 	int32_t i = 0;
@@ -54,21 +72,6 @@ static int32_t msm_ois_write_settings(struct msm_ois_ctrl_t *o_ctrl,
 					settings[i].reg_data,
 					settings[i].data_type);
 				break;
-          #ifdef VENDOR_EDIT
-          //added by zhangxiaowei@camera 20150310 for qcom OIS architecture
-			case MSM_CAMERA_I2C_NO_DATA:
-				o_ctrl->i2c_client.addr_type = MSM_CAMERA_I2C_BYTE_ADDR;
-				settings[i].reg_data = (settings[i].reg_addr & 0xFF);
-				settings[i].reg_addr = (settings[i].reg_addr >> 8);
-				settings[i].data_type = MSM_CAMERA_I2C_BYTE_DATA;
-				rc = o_ctrl->i2c_client.i2c_func_tbl->i2c_write(
-					&o_ctrl->i2c_client,
-					settings[i].reg_addr,
-					settings[i].reg_data,
-					settings[i].data_type);
-				o_ctrl->i2c_client.addr_type = MSM_CAMERA_I2C_WORD_ADDR;
-				break;
-           #endif /*VENDOR_EDIT*/
 			case MSM_CAMERA_I2C_DWORD_DATA:
 				reg_setting.reg_addr = settings[i].reg_addr;
 				reg_setting.reg_data[0] = (uint8_t)
@@ -91,18 +94,6 @@ static int32_t msm_ois_write_settings(struct msm_ois_ctrl_t *o_ctrl,
 				if (rc < 0)
 					return rc;
 				break;
-#ifdef VENDOR_EDIT // ois burst write
-			case MSM_CAMERA_I2C_SEQ_DATA:
-				o_ctrl->i2c_client.addr_type = settings[i].addr_type;
-				rc = o_ctrl->i2c_client.i2c_func_tbl->
-				i2c_write_seq(&o_ctrl->i2c_client,
-					settings[i].reg_addr,
-					settings[i].reg_data_seq,
-					settings[i].reg_data_seq_size);
-				if (rc < 0)
-					return rc;
-				break;
-#endif
 
 			default:
 				pr_err("Unsupport data type: %d\n",
@@ -177,19 +168,21 @@ static int32_t msm_ois_vreg_control(struct msm_ois_ctrl_t *o_ctrl,
 	}
 	return rc;
 }
-
+*/
 static int32_t msm_ois_power_down(struct msm_ois_ctrl_t *o_ctrl)
 {
 	int32_t rc = 0;
 	CDBG("Enter\n");
+	OISDBG("===>>> OIS power down");
 	if (o_ctrl->ois_state != OIS_DISABLE_STATE) {
-
+#ifdef USE_VERG_CONTROL
 		rc = msm_ois_vreg_control(o_ctrl, 0);
 		if (rc < 0) {
 			pr_err("%s failed %d\n", __func__, __LINE__);
 			return rc;
 		}
-
+#endif
+		rc = 1;
 		o_ctrl->i2c_tbl_index = 0;
 		o_ctrl->ois_state = OIS_OPS_INACTIVE;
 	}
@@ -221,8 +214,9 @@ static int msm_ois_init(struct msm_ois_ctrl_t *o_ctrl)
 static int32_t msm_ois_control(struct msm_ois_ctrl_t *o_ctrl,
 	struct msm_ois_set_info_t *set_info)
 {
-	struct reg_settings_ois_t *settings = NULL;
+/* struct reg_settings_ois_t *settings = NULL; */
 	int32_t rc = 0;
+	int32_t type = 0;
 	struct msm_camera_cci_client *cci_client = NULL;
 	CDBG("Enter\n");
 
@@ -233,14 +227,16 @@ static int32_t msm_ois_control(struct msm_ois_ctrl_t *o_ctrl,
 		cci_client->retries = 3;
 		cci_client->id_map = 0;
 		cci_client->cci_i2c_master = o_ctrl->cci_master;
-		cci_client->i2c_freq_mode = set_info->ois_params.i2c_freq_mode;
 	} else {
 		o_ctrl->i2c_client.client->addr =
 			set_info->ois_params.i2c_addr;
 	}
 	o_ctrl->i2c_client.addr_type = MSM_CAMERA_I2C_WORD_ADDR;
+	type = set_info->ois_params.setting_size;
 
-
+	rc = oiscontrol_interface(&o_ctrl->i2c_client,
+		o_ctrl->project_name, type);
+/*
 	if (set_info->ois_params.setting_size > 0 &&
 		set_info->ois_params.setting_size
 		< MAX_OIS_REG_SETTINGS) {
@@ -270,7 +266,7 @@ static int32_t msm_ois_control(struct msm_ois_ctrl_t *o_ctrl,
 			return -EFAULT;
 		}
 	}
-
+*/
 	CDBG("Exit\n");
 
 	return rc;
@@ -318,8 +314,6 @@ static int32_t msm_ois_config(struct msm_ois_ctrl_t *o_ctrl,
 				sizeof(struct msm_camera_i2c_seq_reg_setting));
 		} else
 #endif
-#ifndef VENDOR_EDIT
-/*oem hufeng 20150303 modify*/
 		if (copy_from_user(&conf_array,
 			(void *)cdata->cfg.settings,
 			sizeof(struct msm_camera_i2c_seq_reg_setting))) {
@@ -327,18 +321,8 @@ static int32_t msm_ois_config(struct msm_ois_ctrl_t *o_ctrl,
 			rc = -EFAULT;
 			break;
 		}
-#else
-		rc =copy_from_user(&conf_array,
-			(void *)cdata->cfg.settings,
-			sizeof(struct msm_camera_i2c_seq_reg_setting));
-		if (rc) {
-			pr_err("%s:%d failed\n", __func__, __LINE__);
-			rc = -EFAULT;
-			break;
-		}
- #endif /*VENDOR_EDIT*/
-		if (!conf_array.size ||
-			conf_array.size > I2C_SEQ_REG_DATA_MAX) {
+
+		if (!conf_array.size) {
 			pr_err("%s:%d failed\n", __func__, __LINE__);
 			rc = -EFAULT;
 			break;
@@ -454,7 +438,7 @@ static long msm_ois_subdev_ioctl(struct v4l2_subdev *sd,
 	struct msm_ois_ctrl_t *o_ctrl = v4l2_get_subdevdata(sd);
 	void __user *argp = (void __user *)arg;
 	CDBG("Enter\n");
-	CDBG("%s:%d o_ctrl %pK argp %pK\n", __func__, __LINE__, o_ctrl, argp);
+	CDBG("%s:%d o_ctrl %p argp %p\n", __func__, __LINE__, o_ctrl, argp);
 	switch (cmd) {
 	case VIDIOC_MSM_SENSOR_GET_SUBDEV_ID:
 		return msm_ois_get_subdev_id(o_ctrl, argp);
@@ -465,13 +449,11 @@ static long msm_ois_subdev_ioctl(struct v4l2_subdev *sd,
 			pr_err("o_ctrl->i2c_client.i2c_func_tbl NULL\n");
 			return -EINVAL;
 		} else {
-			mutex_lock(o_ctrl->ois_mutex);
 			rc = msm_ois_power_down(o_ctrl);
 			if (rc < 0) {
 				pr_err("%s:%d OIS Power down failed\n",
 					__func__, __LINE__);
 			}
-			mutex_unlock(o_ctrl->ois_mutex);
 			return msm_ois_close(sd, NULL);
 		}
 	default:
@@ -483,17 +465,20 @@ static int32_t msm_ois_power_up(struct msm_ois_ctrl_t *o_ctrl)
 {
 	int rc = 0;
 	CDBG("%s called\n", __func__);
-
+	OISDBG("===>>> OIS power up");
+/*
 	rc = msm_ois_vreg_control(o_ctrl, 1);
 	if (rc < 0) {
 		pr_err("%s failed %d\n", __func__, __LINE__);
 		return rc;
 	}
-
+*/
+	rc  = 1;
 	o_ctrl->ois_state = OIS_ENABLE_STATE;
 	CDBG("Exit\n");
 	return rc;
 }
+
 
 static struct v4l2_subdev_core_ops msm_ois_subdev_core_ops = {
 	.ioctl = msm_ois_subdev_ioctl,
@@ -533,7 +518,7 @@ static int32_t msm_ois_i2c_probe(struct i2c_client *client,
 		goto probe_failure;
 	}
 
-	CDBG("client = 0x%pK\n",  client);
+	CDBG("client = 0x%p\n",  client);
 
 	rc = of_property_read_u32(client->dev.of_node, "cell-index",
 		&ois_ctrl_t->subdev_id);
@@ -602,8 +587,6 @@ static long msm_ois_subdev_do_ioctl(
 				u32->cfg.set_info.ois_params.setting_size;
 			ois_data.cfg.set_info.ois_params.i2c_addr =
 				u32->cfg.set_info.ois_params.i2c_addr;
-			ois_data.cfg.set_info.ois_params.i2c_freq_mode =
-				u32->cfg.set_info.ois_params.i2c_freq_mode;
 			ois_data.cfg.set_info.ois_params.i2c_addr_type =
 				u32->cfg.set_info.ois_params.i2c_addr_type;
 			ois_data.cfg.set_info.ois_params.i2c_data_type =
@@ -636,10 +619,6 @@ static long msm_ois_subdev_do_ioctl(
 			parg = &ois_data;
 			break;
 		}
-		break;
-	case VIDIOC_MSM_OIS_CFG:
-		pr_err("%s: invalid cmd 0x%x received\n", __func__, cmd);
-		return -EINVAL;
 	}
 	rc = msm_ois_subdev_ioctl(sd, cmd, parg);
 
@@ -685,6 +664,14 @@ static int32_t msm_ois_platform_probe(struct platform_device *pdev)
 		&msm_ois_t->cci_master);
 	CDBG("qcom,cci-master %d, rc %d\n", msm_ois_t->cci_master, rc);
 	if (rc < 0 || msm_ois_t->cci_master >= MASTER_MAX) {
+		kfree(msm_ois_t);
+		pr_err("failed rc %d\n", rc);
+		return rc;
+	}
+	rc = of_property_read_string((&pdev->dev)->of_node, "qcom,proj-name",
+		&msm_ois_t->project_name);
+	CDBG("qcom,project-name %s, rc %d\n", msm_ois_t->project_name, rc);
+	if (rc < 0) {
 		kfree(msm_ois_t);
 		pr_err("failed rc %d\n", rc);
 		return rc;

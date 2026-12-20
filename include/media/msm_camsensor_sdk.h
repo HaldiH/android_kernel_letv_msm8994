@@ -78,13 +78,6 @@ enum msm_camera_i2c_data_type {
 	MSM_CAMERA_I2C_SET_WORD_MASK,
 	MSM_CAMERA_I2C_UNSET_WORD_MASK,
 	MSM_CAMERA_I2C_SET_BYTE_WRITE_MASK_DATA,
-//	#ifdef VENDOR_EDIT
-    //added by zhangxiaowei@camera 20150310 for qcom OIS architecture
-	MSM_CAMERA_I2C_NO_DATA,
-   // #endif /*VENDOR_EDIT*/
-#ifdef VENDOR_EDIT // ois burst write
-	MSM_CAMERA_I2C_SEQ_DATA,
-#endif
 	MSM_CAMERA_I2C_DATA_TYPE_MAX,
 };
 
@@ -166,6 +159,7 @@ enum msm_flash_driver_type {
 	FLASH_DRIVER_PMIC,
 	FLASH_DRIVER_I2C,
 	FLASH_DRIVER_GPIO,
+	FLASH_DRIVER_LM3643,
 	FLASH_DRIVER_DEFAULT
 };
 
@@ -194,14 +188,6 @@ struct msm_sensor_power_setting_array {
 	unsigned short size_down;
 };
 
-
-struct msm_sensor_i2c_sync_params {
-	unsigned int cid;
-	int csid;
-	unsigned short line;
-	unsigned short delay;
-};
-
 struct msm_sensor_init_params {
 	/* mask of modes supported: 2D, 3D */
 	int                 modes_supported;
@@ -215,6 +201,9 @@ struct msm_sensor_id_info_t {
 	unsigned short sensor_id_reg_addr;
 	unsigned short sensor_id;
 	unsigned short sensor_id_mask;
+#ifndef LETV_SINGLE_MODULE_VENDOR
+	unsigned short module_id;
+#endif
 };
 
 struct msm_camera_sensor_slave_info {

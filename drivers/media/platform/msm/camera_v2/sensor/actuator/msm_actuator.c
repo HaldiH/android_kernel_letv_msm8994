@@ -1,4 +1,4 @@
-/* Copyright (c) 2011-2015, 2017 The Linux Foundation. All rights reserved.
+/* Copyright (c) 2011-2015, The Linux Foundation. All rights reserved.
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 and
@@ -13,15 +13,21 @@
 #define pr_fmt(fmt) "%s:%d " fmt, __func__, __LINE__
 
 #include <linux/module.h>
-#include <linux/ratelimit.h>
 #include "msm_sd.h"
 #include "msm_actuator.h"
 #include "msm_cci.h"
+#include "msm_camera_io_util.h"
+#include <linux/gpio.h>
+#include <linux/of_gpio.h>
+#include <linux/delay.h>
+#include <linux/interrupt.h>
+#include <media/msm_cam_sensor.h>
 
 DEFINE_MSM_MUTEX(msm_actuator_mutex);
 
 #undef CDBG
 #define CDBG(fmt, args...) pr_debug(fmt, ##args)
+
 
 #define PARK_LENS_LONG_STEP 7
 #define PARK_LENS_MID_STEP 5
@@ -38,6 +44,9 @@ static struct msm_actuator msm_hvcm_actuator_table;
 static struct msm_actuator msm_bivcm_actuator_table;
 
 static struct i2c_driver msm_actuator_i2c_driver;
+/* ADD-S: 20150612, storing actuator_name from vendor */
+static char actuator_name[32];
+/* ADD-E: 20150612, storing actuator_name from vendor */
 static struct msm_actuator *actuators[] = {
 	&msm_vcm_actuator_table,
 	&msm_piezo_actuator_table,
@@ -45,51 +54,14 @@ static struct msm_actuator *actuators[] = {
 	&msm_bivcm_actuator_table,
 };
 
-/* Add for rohm_bu63165gwl, tanrifei, 20150428 */
-#ifdef VENDOR_EDIT
-static int32_t msm_actuator_write_sequence(
-	struct msm_actuator_ctrl_t *a_ctrl,
-	uint16_t addr, uint8_t *data, uint32_t data_size)
-{
-    struct msm_camera_i2c_seq_reg_setting seq_reg_setting;
-	struct msm_camera_i2c_seq_reg_array *seq_reg_array;
-	int32_t i;
-	int32_t rc = 0;
-
-    if ((data_size > I2C_SEQ_REG_DATA_MAX) || !data) {
-        return -EFAULT;
-    }
-    seq_reg_array = kmalloc(sizeof(struct msm_camera_i2c_seq_reg_array),
-        GFP_KERNEL);
-    if (!seq_reg_array) {
-        return -ENOMEM;
-    }
-
-    seq_reg_array->reg_addr = addr;
-    for (i=0; i<data_size; i++) {
-        seq_reg_array->reg_data[i] = data[i];
-    }
-    seq_reg_array->reg_data_size = data_size;
-
-    seq_reg_setting.reg_setting = seq_reg_array;
-    seq_reg_setting.addr_type = a_ctrl->i2c_client.addr_type;
-    seq_reg_setting.size = 1;
-    seq_reg_setting.delay = 0;
-
-    rc = a_ctrl->i2c_client.i2c_func_tbl->
-		i2c_write_seq_table(
-		&a_ctrl->i2c_client, &seq_reg_setting);
-    if (rc < 0) {
-		pr_err("%s Failed I2C write Line %d\n",
-			__func__, __LINE__);
-		kfree(seq_reg_array);
-		return rc;
-	}
-	kfree(seq_reg_array);
-    return rc;
-}
+#ifndef USE_OLD_I2C_PARAMS
+static uint16_t infinity_code;
+static uint16_t macro_code;
+static uint16_t first_getotp = 1;
+uint8_t af_otp_buf[MSM_OTP_REAR_CAMERA_AF_BUFF_SIZE];
+extern int msm_get_otp_data(uint8_t*, uint32_t, uint16_t);
 #endif
-/* end */
+
 
 static int32_t msm_actuator_piezo_set_default_focus(
 	struct msm_actuator_ctrl_t *a_ctrl,
@@ -130,112 +102,93 @@ static void msm_actuator_parse_i2c_params(struct msm_actuator_ctrl_t *a_ctrl,
 	uint32_t hw_dword = hw_params;
 	uint16_t i2c_byte1 = 0, i2c_byte2 = 0;
 	uint16_t value = 0;
-	uint32_t size = a_ctrl->reg_tbl_size, i = 0;
-	struct msm_camera_i2c_reg_array *i2c_tbl = a_ctrl->i2c_reg_tbl;
-	CDBG("Enter\n");
+	if(strcmp(a_ctrl->project_name,"x1")==0)
+	{
+		struct msm_camera_i2c_reg_array *i2c_tbl = a_ctrl->i2c_reg_tbl;
+		uint16_t tmp_value = 0;
+		int rc = 0;
+		CDBG("Enter\n");
+		if (first_getotp) {
+			first_getotp = 0;
+			memset(af_otp_buf, 0, MSM_OTP_REAR_CAMERA_AF_BUFF_SIZE);
+			rc = msm_get_otp_data(af_otp_buf,
+				MSM_OTP_REAR_CAMERA_AF_BUFF_SIZE,
+				OTP_REAR_CAMERA_AF);
+			infinity_code = (uint16_t)((af_otp_buf[2]) << 8 |
+				af_otp_buf[1]);
+			macro_code = (uint16_t)((af_otp_buf[6]) << 8 |
+				af_otp_buf[5]);
+			pr_err("imx214 infinity_code=0x%x macro_code=0x%x\n",
+				infinity_code, macro_code);
+		}
+		if (rc < 0)
+			pr_err("failed: get rear camera otp data err %d", rc);
 
-	if (a_ctrl == NULL) {
-		pr_err("failed. actuator ctrl is NULL");
-		return;
-	}
+		CDBG("next_lens_position=%d\n", next_lens_position);
 
-	if (a_ctrl->i2c_reg_tbl == NULL) {
-		pr_err("failed. i2c reg tabl is NULL");
-		return;
-	}
-
-	size = a_ctrl->reg_tbl_size;
-	write_arr = a_ctrl->reg_tbl;
-	i2c_tbl = a_ctrl->i2c_reg_tbl;
-
-	for (i = 0; i < size; i++) {
-		if (write_arr[i].reg_write_type == MSM_ACTUATOR_WRITE_DAC) {
-			value = (next_lens_position <<
-				write_arr[i].data_shift) |
-				((hw_dword & write_arr[i].hw_mask) >>
-				write_arr[i].hw_shift);
-
-			if (write_arr[i].reg_addr != 0xFFFF) {
-#ifdef VENDOR_EDIT
-/*Modify by zhuoshijie@camera 20150314 for rohm_bu63165gwl_actuator */
-            if(!strcmp(a_ctrl->pdev->name,"1c.qcom,actuator")){
-                i2c_tbl[a_ctrl->i2c_tbl_index].reg_addr = write_arr[i].reg_addr;
-                i2c_tbl[a_ctrl->i2c_tbl_index].reg_data = 0x90;
-                i2c_tbl[a_ctrl->i2c_tbl_index].delay = 0;
-                a_ctrl->i2c_tbl_index++;
-                i++;
-
-                i2c_tbl[a_ctrl->i2c_tbl_index].reg_addr = write_arr[i].reg_addr;
-                i2c_tbl[a_ctrl->i2c_tbl_index].reg_data = 0x00;
-                i2c_tbl[a_ctrl->i2c_tbl_index].delay = 0;
-                a_ctrl->i2c_tbl_index++;
-                i++;
-
-                i2c_tbl[a_ctrl->i2c_tbl_index].reg_addr = write_arr[i].reg_addr;
-                i2c_tbl[a_ctrl->i2c_tbl_index].reg_data = (value & 0xFF00) >> 8;
-                i2c_tbl[a_ctrl->i2c_tbl_index].delay = 0;
-                a_ctrl->i2c_tbl_index++;
-                i++;
-                i2c_byte1 = write_arr[i].reg_addr;
-                i2c_byte2 = (value&0xFF);
-             }else{
-                i2c_byte1 = write_arr[i].reg_addr;
-                i2c_byte2 = value;
-                if (size != (i+1)) {
-                    i2c_byte2 = value & 0xFF;
-                    CDBG("byte1:0x%x, byte2:0x%x\n",
-						i2c_byte1, i2c_byte2);
-                    i2c_tbl[a_ctrl->i2c_tbl_index].
-                        reg_addr = i2c_byte1;
-                    i2c_tbl[a_ctrl->i2c_tbl_index].
-                        reg_data = i2c_byte2;
-                    i2c_tbl[a_ctrl->i2c_tbl_index].
-                        delay = 0;
-                    a_ctrl->i2c_tbl_index++;
-                    i++;
-                    i2c_byte1 = write_arr[i].reg_addr;
-                    i2c_byte2 = (value & 0xFF00) >> 8;
-                }
-            }
-#else
-				i2c_byte1 = write_arr[i].reg_addr;
-				i2c_byte2 = value;
-				if (size != (i+1)) {
-					i2c_byte2 = value & 0xFF;
-					CDBG("byte1:0x%x, byte2:0x%x\n",
-						i2c_byte1, i2c_byte2);
-					if (a_ctrl->i2c_tbl_index >
-						a_ctrl->total_steps) {
-						pr_err("failed:i2c table index out of bound\n");
-						break;
-					}
-					i2c_tbl[a_ctrl->i2c_tbl_index].
-						reg_addr = i2c_byte1;
-					i2c_tbl[a_ctrl->i2c_tbl_index].
-						reg_data = i2c_byte2;
-					i2c_tbl[a_ctrl->i2c_tbl_index].
-						delay = 0;
-					a_ctrl->i2c_tbl_index++;
-					i++;
-					i2c_byte1 = write_arr[i].reg_addr;
-					i2c_byte2 = (value & 0xFF00) >> 8;
-				}
-#endif /*VENDOR_EDIT*/
-			} else {
-				i2c_byte1 = (value & 0xFF00) >> 8;
-				i2c_byte2 = value & 0xFF;
-			}
+		/* ADD-S: 20150612, for distinguish s5k3m2 actuator */
+		if (!strncmp(actuator_name, "x1_lc898122_s5k3m2", 18)) {
+			value = (next_lens_position
+				<< write_arr[0].data_shift) |
+			((hw_dword & write_arr[0].hw_mask) >>
+				write_arr[0].hw_shift);
 		} else {
-			i2c_byte1 = write_arr[i].reg_addr;
-			i2c_byte2 = (hw_dword & write_arr[i].hw_mask) >>
-				write_arr[i].hw_shift;
+			tmp_value = infinity_code - 112 +
+				next_lens_position *
+				 (macro_code - infinity_code + 112) / 1023;
+			value = (tmp_value << write_arr[0].data_shift) |
+				((hw_dword & write_arr[0].hw_mask) >>
+					write_arr[0].hw_shift);
 		}
-		if (a_ctrl->i2c_tbl_index > a_ctrl->total_steps) {
-			pr_err("failed: i2c table index out of bound\n");
-			break;
+		/* ADD-E: 20150612, for distinguish s5k3m2 actuator */
+
+		i2c_byte1 = (value & 0xFF00) >> 8;
+		i2c_byte2 = value & 0xFF;
+		i2c_tbl[a_ctrl->i2c_tbl_index].reg_addr = 0x0380;
+		i2c_tbl[a_ctrl->i2c_tbl_index].reg_data = i2c_byte1;
+		i2c_tbl[a_ctrl->i2c_tbl_index].delay = delay;
+		a_ctrl->i2c_tbl_index++;
+		i2c_tbl[a_ctrl->i2c_tbl_index].reg_addr = 0x0381;
+		i2c_tbl[a_ctrl->i2c_tbl_index].reg_data = i2c_byte2;
+		i2c_tbl[a_ctrl->i2c_tbl_index].delay = delay;
+		a_ctrl->i2c_tbl_index++;
+	}
+	if(strcmp(a_ctrl->project_name,"max1")==0)
+	{
+		struct msm_camera_i2c_reg_array *i2c_tbl = a_ctrl->i2c_reg_tbl;
+		uint16_t tmp_value = 0;
+		int rc = 0;
+		CDBG("Enter\n");
+		if (first_getotp) {
+			first_getotp = 0;
+			memset(af_otp_buf, 0, MSM_OTP_REAR_CAMERA_AF_BUFF_SIZE);
+			rc = msm_get_otp_data(af_otp_buf,
+				MSM_OTP_REAR_CAMERA_AF_BUFF_SIZE,
+				OTP_REAR_CAMERA_AF);
+			infinity_code = (uint16_t)((af_otp_buf[4]) << 8 |
+				af_otp_buf[3]);
+			macro_code = (uint16_t)((af_otp_buf[6]) << 8 |
+				af_otp_buf[5]);
+			pr_err("infinity_code=0x%x macro_code=0x%x\n",
+				infinity_code, macro_code);
 		}
-		CDBG("i2c_byte1:0x%x, i2c_byte2:0x%x\n", i2c_byte1, i2c_byte2);
-		i2c_tbl[a_ctrl->i2c_tbl_index].reg_addr = i2c_byte1;
+		if (rc < 0)
+			pr_err("failed: get rear camera otp : get otp data err %d", rc);
+
+		CDBG("next_lens_position=%d\n", next_lens_position);
+		tmp_value = infinity_code - 106+
+			next_lens_position *
+			 (macro_code - infinity_code + 212) / 1023;
+		value = (tmp_value << write_arr[0].data_shift) |
+			((hw_dword & write_arr[0].hw_mask) >> write_arr[0].hw_shift);
+
+		i2c_byte1 = (value & 0xFF00) >> 8;
+		i2c_byte2 = value & 0xFF;
+		i2c_tbl[a_ctrl->i2c_tbl_index].reg_addr = 0x0380;
+		i2c_tbl[a_ctrl->i2c_tbl_index].reg_data = i2c_byte1;
+		i2c_tbl[a_ctrl->i2c_tbl_index].delay = delay;
+		a_ctrl->i2c_tbl_index++;
+		i2c_tbl[a_ctrl->i2c_tbl_index].reg_addr = 0x0381;
 		i2c_tbl[a_ctrl->i2c_tbl_index].reg_data = i2c_byte2;
 		i2c_tbl[a_ctrl->i2c_tbl_index].delay = delay;
 		a_ctrl->i2c_tbl_index++;
@@ -262,6 +215,25 @@ static int msm_actuator_bivcm_handle_i2c_ops(
 		reg_setting.size = 1;
 		switch (write_arr[i].reg_write_type) {
 		case MSM_ACTUATOR_WRITE_DAC:
+	if (first_getotp) {
+			first_getotp = 0;
+			rc = msm_get_otp_data(af_otp_buf,
+				MSM_OTP_REAR_CAMERA_AF_BUFF_SIZE,
+				OTP_REAR_CAMERA_AF);
+			infinity_code = (uint16_t)((af_otp_buf[4]) << 8 |
+				af_otp_buf[3]);
+			macro_code = (uint16_t)((af_otp_buf[6]) << 8 |
+				af_otp_buf[5]);
+			pr_err("infinity_code=0x%x macro_code=0x%x\n",
+				infinity_code, macro_code);
+		}
+		if (rc < 0)
+			pr_err("failed: get rear camera otp : get otp data err %d",
+			rc);
+
+		next_lens_position = infinity_code - 106+
+			next_lens_position *
+			 (macro_code - infinity_code + 212) / 1023;
 			value = (next_lens_position <<
 			write_arr[i].data_shift) |
 			((hw_dword & write_arr[i].hw_mask) >>
@@ -457,7 +429,6 @@ static int32_t msm_actuator_init_focus(struct msm_actuator_ctrl_t *a_ctrl,
 	int32_t i = 0;
 	enum msm_camera_i2c_reg_addr_type save_addr_type;
 	CDBG("Enter\n");
-
 	save_addr_type = a_ctrl->i2c_client.addr_type;
 	for (i = 0; i < size; i++) {
 
@@ -618,12 +589,6 @@ static int32_t msm_actuator_piezo_move_focus(
 		return -EFAULT;
 	}
 
-	if (dest_step_position > a_ctrl->total_steps) {
-		pr_err("Step pos greater than total steps = %d\n",
-			dest_step_position);
-		return -EFAULT;
-	}
-
 	a_ctrl->i2c_tbl_index = 0;
 	a_ctrl->func_tbl->actuator_parse_i2c_params(a_ctrl,
 		(num_steps *
@@ -732,29 +697,6 @@ static int32_t msm_actuator_move_focus(
 	}
 
 	move_params->curr_lens_pos = curr_lens_pos;
-
-	/* Modify for rohm_bu63165gwl, tanrifei, 20150428 */
-	#ifdef VENDOR_EDIT
-	if (!strcmp(a_ctrl->pdev->name,"1c.qcom,actuator")) {
-            uint8_t data[4];
-            data[0] = 0x90;
-            data[1] = 0x00;
-            data[2] = move_params->curr_lens_pos>>8;
-            data[3] = move_params->curr_lens_pos & 0xFF;
-            rc = msm_actuator_write_sequence(a_ctrl, 0xF0, data, 4);
-        } else {
-            reg_setting.reg_setting = a_ctrl->i2c_reg_tbl;
-            reg_setting.data_type = a_ctrl->i2c_data_type;
-            reg_setting.size = a_ctrl->i2c_tbl_index;
-            rc = a_ctrl->i2c_client.i2c_func_tbl->i2c_write_table_w_microdelay(
-                &a_ctrl->i2c_client, &reg_setting);
-            if (rc < 0) {
-                pr_err("i2c write error:%d\n", rc);
-                return rc;
-            }
-            a_ctrl->i2c_tbl_index = 0;
-        }
-	#else
 	reg_setting.reg_setting = a_ctrl->i2c_reg_tbl;
 	reg_setting.data_type = a_ctrl->i2c_data_type;
 	reg_setting.size = a_ctrl->i2c_tbl_index;
@@ -765,8 +707,6 @@ static int32_t msm_actuator_move_focus(
 		return rc;
 	}
 	a_ctrl->i2c_tbl_index = 0;
-	#endif
-	/* end */
 	CDBG("Exit\n");
 
 	return rc;
@@ -937,7 +877,7 @@ static int32_t msm_actuator_bivcm_init_step_table(
 	int16_t code_per_step = 0;
 	int16_t cur_code = 0;
 	int16_t cur_code_se = 0;
-	uint16_t step_index = 0, region_index = 0;
+	int16_t step_index = 0, region_index = 0;
 	uint16_t step_boundary = 0;
 	uint32_t max_code_size = 1;
 	uint16_t data_size = set_info->actuator_params.data_size;
@@ -981,15 +921,6 @@ static int32_t msm_actuator_bivcm_init_step_table(
 		step_boundary =
 			a_ctrl->region_params[region_index].
 			step_bound[MOVE_NEAR];
-		if (step_boundary >
-			set_info->af_tuning_params.total_steps) {
-			pr_err("invalid step_boundary = %d, max_val = %d",
-				step_boundary,
-				set_info->af_tuning_params.total_steps);
-			kfree(a_ctrl->step_position_table);
-			a_ctrl->step_position_table = NULL;
-			return -EINVAL;
-		}
 		qvalue = a_ctrl->region_params[region_index].qvalue;
 		for (; step_index <= step_boundary;
 			step_index++) {
@@ -1027,25 +958,20 @@ static int32_t msm_actuator_init_step_table(struct msm_actuator_ctrl_t *a_ctrl,
 	int16_t code_per_step = 0;
 	uint32_t qvalue = 0;
 	int16_t cur_code = 0;
-	uint16_t step_index = 0, region_index = 0;
+	int16_t step_index = 0, region_index = 0;
 	uint16_t step_boundary = 0;
 	uint32_t max_code_size = 1;
 	uint16_t data_size = set_info->actuator_params.data_size;
 	CDBG("Enter\n");
 
-	/* validate the actuator state */
-	if (a_ctrl->actuator_state != ACT_OPS_ACTIVE) {
-		pr_err("%s:%d invalid actuator_state %d\n"
-			, __func__, __LINE__, a_ctrl->actuator_state);
-		return -EINVAL;
-	}
 	for (; data_size > 0; data_size--)
 		max_code_size *= 2;
 
 	a_ctrl->max_code_size = max_code_size;
-
-	/* free the step_position_table to allocate a new one */
-	kfree(a_ctrl->step_position_table);
+	if ((a_ctrl->actuator_state == ACT_OPS_ACTIVE) &&
+		(a_ctrl->step_position_table != NULL)) {
+		kfree(a_ctrl->step_position_table);
+	}
 	a_ctrl->step_position_table = NULL;
 
 	if (set_info->af_tuning_params.total_steps
@@ -1074,15 +1000,6 @@ static int32_t msm_actuator_init_step_table(struct msm_actuator_ctrl_t *a_ctrl,
 		step_boundary =
 			a_ctrl->region_params[region_index].
 			step_bound[MOVE_NEAR];
-		if (step_boundary >
-			set_info->af_tuning_params.total_steps) {
-			pr_err("invalid step_boundary = %d, max_val = %d",
-				step_boundary,
-				set_info->af_tuning_params.total_steps);
-			kfree(a_ctrl->step_position_table);
-			a_ctrl->step_position_table = NULL;
-			return -EINVAL;
-		}
 		for (; step_index <= step_boundary;
 			step_index++) {
 			if (qvalue > 1 && qvalue <= MAX_QVALUE)
@@ -1123,6 +1040,7 @@ static int32_t msm_actuator_set_default_focus(
 	return rc;
 }
 
+#if 0
 static int32_t msm_actuator_vreg_control(struct msm_actuator_ctrl_t *a_ctrl,
 							int config)
 {
@@ -1188,6 +1106,38 @@ static int32_t msm_actuator_power_down(struct msm_actuator_ctrl_t *a_ctrl)
 	CDBG("Exit\n");
 	return rc;
 }
+#endif
+/*  use gpio control  vreg */
+static int32_t msm_actuator_power_down(struct msm_actuator_ctrl_t *a_ctrl)
+{
+	int rc = 1;
+
+	struct msm_camera_sensor_board_info *actuatordata = NULL;
+	struct msm_camera_power_ctrl_t *power_info = NULL;
+	return rc;
+	if (a_ctrl->actuator_state != ACT_DISABLE_STATE) {
+		actuatordata = a_ctrl->actuatordata;
+		power_info = &actuatordata->power_info;
+		gpio_set_value_cansleep(
+			power_info->gpio_conf->gpio_num_info->
+			gpio_num[SENSOR_GPIO_AF_PWDM],
+			GPIO_OUT_LOW);
+
+	CDBG("msm_actuator_power_down pin:%d\n" , power_info->gpio_conf->
+		gpio_num_info->gpio_num[SENSOR_GPIO_AF_PWDM]);
+
+		kfree(a_ctrl->step_position_table);
+		a_ctrl->step_position_table = NULL;
+		kfree(a_ctrl->i2c_reg_tbl);
+		a_ctrl->i2c_reg_tbl = NULL;
+		a_ctrl->i2c_tbl_index = 0;
+		a_ctrl->actuator_state = ACT_OPS_INACTIVE;
+	} else
+		return 0;
+
+	CDBG("Exit\n");
+	return rc;
+}
 
 static int32_t msm_actuator_set_position(
 	struct msm_actuator_ctrl_t *a_ctrl,
@@ -1211,35 +1161,6 @@ static int32_t msm_actuator_set_position(
 	for (index = 0; index < set_pos->number_of_steps; index++) {
 		next_lens_position = set_pos->pos[index];
 		delay = set_pos->delay[index];
-
-	/* Modify for rohm_bu63165gwl, tanrifei, 20150428 */
-	#ifdef VENDOR_EDIT
-	if (!strcmp(a_ctrl->pdev->name,"1c.qcom,actuator")) {
-	    uint8_t data[4];
-	    data[0] = 0x90;
-	    data[1] = 0x00;
-	    data[2] = next_lens_position>>8;
-	    data[3] = next_lens_position & 0xFF;
-	    rc = msm_actuator_write_sequence(a_ctrl, 0xF0, data, 4);
-	} else {
-	    a_ctrl->func_tbl->actuator_parse_i2c_params(a_ctrl,
-	    next_lens_position, hw_params, delay);
-
-	    reg_setting.reg_setting = a_ctrl->i2c_reg_tbl;
-	    reg_setting.size = a_ctrl->i2c_tbl_index;
-	    reg_setting.data_type = a_ctrl->i2c_data_type;
-
-	    rc = a_ctrl->i2c_client.i2c_func_tbl->
-	        i2c_write_table_w_microdelay(
-	            &a_ctrl->i2c_client, &reg_setting);
-	    if (rc < 0) {
-	        pr_err("%s Failed I2C write Line %d\n",
-	            __func__, __LINE__);
-	        return rc;
-	    }
-	    a_ctrl->i2c_tbl_index = 0;
-	}
-	#else
 		a_ctrl->func_tbl->actuator_parse_i2c_params(a_ctrl,
 		next_lens_position, hw_params, delay);
 
@@ -1256,8 +1177,6 @@ static int32_t msm_actuator_set_position(
 			return rc;
 		}
 		a_ctrl->i2c_tbl_index = 0;
-	#endif
-	/* end */
 	}
 	CDBG("%s exit %d\n", __func__, __LINE__);
 	return rc;
@@ -1330,11 +1249,9 @@ static int32_t msm_actuator_set_param(struct msm_actuator_ctrl_t *a_ctrl,
 
 	if (copy_from_user(&a_ctrl->region_params,
 		(void *)set_info->af_tuning_params.region_params,
-		a_ctrl->region_size * sizeof(struct region_params_t))) {
-		a_ctrl->total_steps = 0;
-		pr_err("Error copying region_params\n");
+		a_ctrl->region_size * sizeof(struct region_params_t)))
 		return -EFAULT;
-	}
+
 	if (a_ctrl->act_device_type == MSM_CAMERA_PLATFORM_DEVICE) {
 		cci_client = a_ctrl->i2c_client.cci_client;
 		cci_client->sid =
@@ -1455,7 +1372,7 @@ static int32_t msm_actuator_config(struct msm_actuator_ctrl_t *a_ctrl,
 {
 	struct msm_actuator_cfg_data *cdata =
 		(struct msm_actuator_cfg_data *)argp;
-	int32_t rc = -EINVAL;
+	int32_t rc = 0;
 	mutex_lock(a_ctrl->actuator_mutex);
 	CDBG("Enter\n");
 	CDBG("%s type %d\n", __func__, cdata->cfgtype);
@@ -1464,11 +1381,16 @@ static int32_t msm_actuator_config(struct msm_actuator_ctrl_t *a_ctrl,
 		rc = msm_actuator_init(a_ctrl);
 		if (rc < 0)
 			pr_err("msm_actuator_init failed %d\n", rc);
+		/* ADD-S: 20150612, for distinguish s5k3m2 actuator */
+		memset(actuator_name, 0,
+			sizeof(actuator_name));
+		memcpy(actuator_name, cdata->actuator_name,
+			sizeof(cdata->actuator_name));
+		/* ADD-E: 20150612, for distinguish s5k3m2 actuator */
 		break;
 	case CFG_GET_ACTUATOR_INFO:
 		cdata->is_af_supported = 1;
 		cdata->cfg.cam_name = a_ctrl->cam_name;
-		rc = 0;
 		break;
 
 	case CFG_SET_ACTUATOR_INFO:
@@ -1478,19 +1400,15 @@ static int32_t msm_actuator_config(struct msm_actuator_ctrl_t *a_ctrl,
 		break;
 
 	case CFG_SET_DEFAULT_FOCUS:
-		if (a_ctrl->func_tbl &&
-			a_ctrl->func_tbl->actuator_set_default_focus)
-			rc = a_ctrl->func_tbl->actuator_set_default_focus(
-				a_ctrl,	&cdata->cfg.move);
+		rc = a_ctrl->func_tbl->actuator_set_default_focus(a_ctrl,
+			&cdata->cfg.move);
 		if (rc < 0)
 			pr_err("move focus failed %d\n", rc);
 		break;
 
 	case CFG_MOVE_FOCUS:
-		if (a_ctrl->func_tbl &&
-			a_ctrl->func_tbl->actuator_move_focus)
-			rc = a_ctrl->func_tbl->actuator_move_focus(a_ctrl,
-				&cdata->cfg.move);
+		rc = a_ctrl->func_tbl->actuator_move_focus(a_ctrl,
+			&cdata->cfg.move);
 		if (rc < 0)
 			pr_err("move focus failed %d\n", rc);
 		break;
@@ -1501,10 +1419,8 @@ static int32_t msm_actuator_config(struct msm_actuator_ctrl_t *a_ctrl,
 		break;
 
 	case CFG_SET_POSITION:
-		if (a_ctrl->func_tbl &&
-			a_ctrl->func_tbl->actuator_set_position)
-			rc = a_ctrl->func_tbl->actuator_set_position(a_ctrl,
-				&cdata->cfg.setpos);
+		rc = a_ctrl->func_tbl->actuator_set_position(a_ctrl,
+			&cdata->cfg.setpos);
 		if (rc < 0)
 			pr_err("actuator_set_position failed %d\n", rc);
 		break;
@@ -1581,7 +1497,7 @@ static int msm_actuator_close(struct v4l2_subdev *sd,
 		rc = a_ctrl->i2c_client.i2c_func_tbl->i2c_util(
 			&a_ctrl->i2c_client, MSM_CCI_RELEASE);
 		if (rc < 0)
-			pr_err_ratelimited("cci_init failed\n");
+			pr_err("cci_init failed\n");
 	}
 	kfree(a_ctrl->i2c_reg_tbl);
 	a_ctrl->i2c_reg_tbl = NULL;
@@ -1602,7 +1518,7 @@ static long msm_actuator_subdev_ioctl(struct v4l2_subdev *sd,
 	struct msm_actuator_ctrl_t *a_ctrl = v4l2_get_subdevdata(sd);
 	void __user *argp = (void __user *)arg;
 	CDBG("Enter\n");
-	CDBG("%s:%d a_ctrl %pK argp %pK\n", __func__, __LINE__, a_ctrl, argp);
+	CDBG("%s:%d a_ctrl %p argp %p\n", __func__, __LINE__, a_ctrl, argp);
 	switch (cmd) {
 	case VIDIOC_MSM_SENSOR_GET_SUBDEV_ID:
 		return msm_actuator_get_subdev_id(a_ctrl, argp);
@@ -1613,13 +1529,11 @@ static long msm_actuator_subdev_ioctl(struct v4l2_subdev *sd,
 			pr_err("a_ctrl->i2c_client.i2c_func_tbl NULL\n");
 			return -EINVAL;
 		} else {
-			mutex_lock(a_ctrl->actuator_mutex);
 			rc = msm_actuator_power_down(a_ctrl);
 			if (rc < 0) {
 				pr_err("%s:%d Actuator Power down failed\n",
 					__func__, __LINE__);
 			}
-			mutex_unlock(a_ctrl->actuator_mutex);
 			return msm_actuator_close(sd, NULL);
 		}
 	default:
@@ -1641,6 +1555,7 @@ static long msm_actuator_subdev_do_ioctl(
 
 	switch (cmd) {
 	case VIDIOC_MSM_ACTUATOR_CFG32:
+		cmd = VIDIOC_MSM_ACTUATOR_CFG;
 		switch (u32->cfgtype) {
 		case CFG_SET_ACTUATOR_INFO:
 			actuator_data.cfgtype = u32->cfgtype;
@@ -1736,6 +1651,14 @@ static long msm_actuator_subdev_do_ioctl(
 			memcpy(&actuator_data.cfg.setpos, &(u32->cfg.setpos),
 				sizeof(struct msm_actuator_set_position_t));
 			break;
+		/* ADD-S: 20150612, for distinguish s5k3m2 actuator */
+		case CFG_ACTUATOR_INIT:
+			actuator_data.cfgtype = u32->cfgtype;
+			memcpy(actuator_data.actuator_name, u32->actuator_name,
+				strlen(u32->actuator_name)+1);
+			parg = &actuator_data;
+			break;
+		/* ADD-E: 20150612, for distinguish s5k3m2 actuator */
 		default:
 			actuator_data.cfgtype = u32->cfgtype;
 			parg = &actuator_data;
@@ -1743,14 +1666,11 @@ static long msm_actuator_subdev_do_ioctl(
 		}
 	}
 
-	if (cmd == VIDIOC_MSM_ACTUATOR_CFG32)
-		rc = msm_actuator_subdev_ioctl(sd, VIDIOC_MSM_ACTUATOR_CFG, parg);
-	else
-		rc = msm_actuator_subdev_ioctl(sd, cmd, parg);
+	rc = msm_actuator_subdev_ioctl(sd, cmd, parg);
 
 	switch (cmd) {
 
-	case VIDIOC_MSM_ACTUATOR_CFG32:
+	case VIDIOC_MSM_ACTUATOR_CFG:
 
 		switch (u32->cfgtype) {
 
@@ -1774,6 +1694,7 @@ static long msm_actuator_subdev_fops_ioctl(struct file *file, unsigned int cmd,
 }
 #endif
 
+#if 0
 static int32_t msm_actuator_power_up(struct msm_actuator_ctrl_t *a_ctrl)
 {
 	int rc = 0;
@@ -1790,7 +1711,38 @@ static int32_t msm_actuator_power_up(struct msm_actuator_ctrl_t *a_ctrl)
 	CDBG("Exit\n");
 	return rc;
 }
+#endif
+/*use gpio control verg*/
+static int32_t msm_actuator_power_up(struct msm_actuator_ctrl_t *a_ctrl)
+{
+	int rc = 1;
 
+	struct msm_camera_sensor_board_info *actuatordata = NULL;
+	struct msm_camera_power_ctrl_t *power_info = NULL;
+
+	struct msm_camera_cci_client *cci_client = NULL;
+	CDBG("%s:%d called\n", __func__, __LINE__);
+	return rc;
+	cci_client = a_ctrl->i2c_client.cci_client;
+	cci_client->sid = 0x24;
+	cci_client->retries = 3;
+	cci_client->id_map = 0;
+	cci_client->cci_i2c_master = a_ctrl->cci_master;
+
+	actuatordata = a_ctrl->actuatordata;
+	power_info = &actuatordata->power_info;
+	gpio_set_value_cansleep(
+		power_info->gpio_conf->gpio_num_info->
+		gpio_num[SENSOR_GPIO_AF_PWDM],
+		GPIO_OUT_HIGH);
+	CDBG("msm_actuator_power_up pin:%d  \n",power_info->gpio_conf->gpio_num_info->
+		gpio_num[SENSOR_GPIO_AF_PWDM]);
+
+	a_ctrl->actuator_state = ACT_ENABLE_STATE;
+
+	CDBG("Exit\n");
+	return rc;
+}
 static struct v4l2_subdev_core_ops msm_actuator_subdev_core_ops = {
 	.ioctl = msm_actuator_subdev_ioctl,
 };
@@ -1829,7 +1781,7 @@ static int32_t msm_actuator_i2c_probe(struct i2c_client *client,
 		goto probe_failure;
 	}
 
-	CDBG("client = 0x%pK\n",  client);
+	CDBG("client = 0x%p\n",  client);
 
 	rc = of_property_read_u32(client->dev.of_node, "cell-index",
 		&act_ctrl_t->subdev_id);
@@ -1895,13 +1847,109 @@ probe_failure:
 	kfree(act_ctrl_t);
 	return rc;
 }
+/*  get gpio data information  */
+static int32_t msm_actuator_get_dt_data(struct device_node *of_node,
+		struct msm_actuator_ctrl_t *s_ctrl)
+{
+	int32_t rc = 0, i = 0;
+	struct msm_camera_gpio_conf *gconf = NULL;
+	struct msm_camera_sensor_board_info *actuatordata = NULL;
+	struct msm_camera_power_ctrl_t *power_info = NULL;
+	uint16_t *gpio_array = NULL;
+	uint16_t gpio_array_size = 0;
 
+	CDBG("called\n");
+
+	if (!of_node) {
+		pr_err("of_node NULL\n");
+		return -EINVAL;
+	}
+
+	s_ctrl->actuatordata = kzalloc(sizeof(
+		struct msm_camera_sensor_board_info),
+		GFP_KERNEL);
+	if (!s_ctrl->actuatordata) {
+		pr_err("%s failed %d\n", __func__, __LINE__);
+		return -ENOMEM;
+	}
+
+	actuatordata = s_ctrl->actuatordata;
+	power_info = &actuatordata->power_info;
+	/*Handle PM IC Ctrl by GPIO*/
+	power_info->gpio_conf =
+		 kzalloc(sizeof(struct msm_camera_gpio_conf),GFP_KERNEL);
+	if (!power_info->gpio_conf) {
+		pr_err("%s failed %d\n", __func__, __LINE__);
+		rc = -ENOMEM;
+		return rc;
+	}
+	gconf = power_info->gpio_conf;
+
+	gpio_array_size = of_gpio_count(of_node);
+
+	CDBG("%s get gpio count %d\n", __func__, gpio_array_size);
+	if (gpio_array_size != 1)
+	{
+		pr_err("%s actuator get gpio coun failed %d gpio_array_size:%d\n",
+			__func__, __LINE__,gpio_array_size);
+		gpio_array_size = 1;
+	}
+	if (gpio_array_size) {
+			gpio_array = kzalloc(sizeof(uint16_t) * gpio_array_size,
+				GFP_KERNEL);
+		if (!gpio_array) {
+			pr_err("%s failed %d\n", __func__, __LINE__);
+			rc = -ENOMEM;
+			goto ERROR4;
+		}
+		for (i = 0; i < gpio_array_size; i++) {
+			gpio_array[i] = of_get_gpio(of_node, i);
+			CDBG("%s gpio_array[%d] = %d\n", __func__, i,
+				gpio_array[i]);
+		}
+
+		rc = msm_camera_get_dt_gpio_req_tbl(of_node, gconf,
+			gpio_array, gpio_array_size);
+		if (rc < 0) {
+			pr_err("%s failed %d\n", __func__, __LINE__);
+			goto ERROR4;
+		}
+
+		rc = msm_camera_get_dt_gpio_set_tbl(of_node, gconf,
+			gpio_array, gpio_array_size);
+		if (rc < 0) {
+			pr_err("%s failed %d\n", __func__, __LINE__);
+			goto ERROR5;
+		}
+
+		rc = msm_camera_init_gpio_pin_tbl(of_node, gconf,
+			gpio_array, gpio_array_size);
+		if (rc < 0) {
+			pr_err("%s failed %d\n", __func__, __LINE__);
+			goto ERROR6;
+		}
+	}
+
+	kfree(gpio_array);
+	return rc;
+
+ERROR6:
+	kfree(gconf->cam_gpio_set_tbl);
+ERROR5:
+	kfree(gconf->cam_gpio_req_tbl);
+ERROR4:
+	kfree(gconf);
+	kfree(s_ctrl->actuatordata);
+	kfree(gpio_array);
+
+	return rc;
+}
 static int32_t msm_actuator_platform_probe(struct platform_device *pdev)
 {
 	int32_t rc = 0;
 	struct msm_camera_cci_client *cci_client = NULL;
 	struct msm_actuator_ctrl_t *msm_actuator_t = NULL;
-	struct msm_actuator_vreg *vreg_cfg;
+	//struct msm_actuator_vreg *vreg_cfg;
 	CDBG("Enter\n");
 
 	if (!pdev->dev.of_node) {
@@ -1932,7 +1980,26 @@ static int32_t msm_actuator_platform_probe(struct platform_device *pdev)
 		pr_err("failed rc %d\n", rc);
 		return rc;
 	}
+	rc = of_property_read_string((&pdev->dev)->of_node, "qcom,proj-name",
+		&msm_actuator_t->project_name);
+	CDBG("qcom,project-name %s, rc %d\n", msm_actuator_t->project_name, rc);
 
+	if (rc < 0) {
+		kfree(msm_actuator_t);
+		pr_err("failed rc %d\n", rc);
+		return rc;
+	}
+	/*  use gpio control  not PMIC*/
+	CDBG( " msm_sensor_get_dt_actuator_data\n");
+
+	if (pdev->dev.of_node) {
+		rc = msm_actuator_get_dt_data((&pdev->dev)->of_node, msm_actuator_t);
+		if (rc < 0) {
+			pr_err("%s failed line %d\n", __func__, __LINE__);
+			return rc;
+		}
+	}
+#if 0
 	if (of_find_property((&pdev->dev)->of_node,
 			"qcom,cam-vreg-name", NULL)) {
 		vreg_cfg = &msm_actuator_t->vreg_cfg;
@@ -1944,6 +2011,7 @@ static int32_t msm_actuator_platform_probe(struct platform_device *pdev)
 			return rc;
 		}
 	}
+#endif
 
 	msm_actuator_t->act_v4l2_subdev_ops = &msm_actuator_subdev_ops;
 	msm_actuator_t->actuator_mutex = &msm_actuator_mutex;
