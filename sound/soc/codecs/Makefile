@@ -276,7 +276,15 @@ obj-$(CONFIG_SND_SOC_MAX9877)	+= snd-soc-max9877.o
 obj-$(CONFIG_SND_SOC_TPA6130A2)	+= snd-soc-tpa6130a2.o
 
 #ifdef VENDOR_EDIT
+ifneq ($(CONFIG_MACH_LETV_MAX1),y)
 #tfa9890
 snd-soc-tfa9890-objs := tfa9890/tfa98xx.o tfa9890/tfa_dsp.o tfa9890/tfa_container.o
 obj-y += snd-soc-tfa9890.o
+endif
+# LeEco max1: NXP TFA9890 smart PA (LeEco driver) and ESS ES9018 Hi-Fi DAC
+snd-soc-ess9018-objs := es9018.o
+snd-soc-tfa98xx-objs := tfa98xx.o tfa_container.o tfa_dsp.o tfa9890_init.o tfa9888_init.o
+snd-soc-tfa98xx-objs += tfa9891_init.o tfa9897_init.o tfa9887B_init.o tfa9887_init.o tfa_debug.o
+obj-$(CONFIG_SND_SOC_ESS9018)	+= snd-soc-ess9018.o
+obj-$(CONFIG_SND_SOC_TFA98XX)	+= snd-soc-tfa98xx.o
 #endif
