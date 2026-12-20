@@ -12,4 +12,10 @@ config SWITCH_GPIO
 	help
 	  Say Y here to enable GPIO based switch support.
 
+config SWITCH_GPIO_LETV
+	tristate "LeEco GPIO switch (max1 mute switch)"
+	depends on GPIOLIB && INPUT
+	help
+	  Mute switch of the LeEco Le Max, reported as switch class and keys.
+
 endif # SWITCH
