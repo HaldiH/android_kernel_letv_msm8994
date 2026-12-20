@@ -364,6 +364,14 @@ config SND_SOC_WCD9320
 config SND_SOC_WCD9306
         tristate
 
+config SND_SOC_ESS9018
+	tristate "ESS ES9018 Hi-Fi DAC (LeEco max1)"
+	depends on I2C
+
+config SND_SOC_TFA98XX
+	tristate "NXP TFA98xx smart PA, LeEco driver (max1)"
+	depends on I2C
+
 config SND_SOC_WCD9330
         tristate
 
