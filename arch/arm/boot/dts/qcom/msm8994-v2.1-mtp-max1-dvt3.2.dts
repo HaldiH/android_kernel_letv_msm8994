@@ -20,4 +20,22 @@
 	model = "Qualcomm Technologies, Inc. MSM8994v2.1 MTP";
 	compatible = "qcom,msm8994-mtp", "qcom,msm8994", "qcom,mtp";
 	qcom,board-id = <8 3>;
+
+	/* Android early mount of /system (LineageOS 18.1) */
+	firmware: firmware {
+		android {
+			compatible = "android,firmware";
+			fstab {
+				compatible = "android,fstab";
+				system {
+					compatible = "android,system";
+					dev = "/dev/block/platform/soc.0/f9824900.sdhci/by-name/system";
+					type = "ext4";
+					mnt_flags = "ro,barrier=1,discard";
+					fsmgr_flags = "wait";
+					status = "ok";
+				};
+			};
+		};
+	};
 };
