@@ -29,3 +29,6 @@ obj-$(CONFIG_INPUT_KEYRESET)	+= keyreset.o
 obj-$(CONFIG_INPUT_KEYCOMBO)	+= keycombo.o
 obj-$(CONFIG_SENSORS_HALL)	+= hall_sensor.o
 
+
+# LeEco max1 FPC1020 fingerprint (TEE, LeEco sysfs ABI)
+obj-$(CONFIG_INPUT_FPC1020)	+= fpc1020/
