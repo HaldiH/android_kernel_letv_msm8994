@@ -311,9 +311,14 @@ int __init init_project_info(void)
 				0,
 				SMEM_ANY_HOST_FLAG);
 
-	if (IS_ERR_OR_NULL(project_info_desc))
-		pr_err("%s: get project_info failure\n",__func__);
-	else
+	if (IS_ERR_OR_NULL(project_info_desc)) {
+		/* Non-OnePlus bootloaders (e.g. LeEco max1) don't publish
+		 * SMEM_PROJECT_INFO: fall back to an empty descriptor. */
+		static struct project_info fallback_project_info;
+
+		pr_err("%s: get project_info failure, using defaults\n",__func__);
+		project_info_desc = &fallback_project_info;
+	} else
 		pr_err("%s: project_name: %s hw_version: %d rf_v1: %d rf_v2: %d: rf_v3: %d\n",
 						__func__, project_info_desc->project_name, project_info_desc->hw_version,
 								project_info_desc->rf_v1, project_info_desc->rf_v2, project_info_desc->rf_v3);
