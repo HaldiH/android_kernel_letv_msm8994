@@ -918,6 +918,8 @@
 	qcom,fg-cc-cv-threshold-mv = <4340>;
 	qcom,vbat-estimate-diff-mv = <100>;
 	qcom,thermal-coefficients = [C2 86 BB 50 CF 37];
+	qcom,cycle-counter-low-soc = <15>;
+	qcom,cycle-counter-high-soc = <85>;
 };
 
 &pmi8994_charger {

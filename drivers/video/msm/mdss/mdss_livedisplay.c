@@ -176,7 +176,9 @@ static void mdss_livedisplay_worker(struct work_struct *work)
 
 	mlc = container_of(work, struct mdss_livedisplay_ctx, update_work);
 
-	if (mlc == NULL)
+	/* On split-DSI panels the slave controller's context never gets an
+	 * mfd (sysfs is only created for the master fb): nothing to do. */
+	if (mlc == NULL || mlc->mfd == NULL)
 		return;
 
 	ctrl_pdata = get_ctrl(mlc->mfd);
@@ -287,6 +289,9 @@ out:
 
 void mdss_livedisplay_update(struct mdss_livedisplay_ctx *mlc, uint32_t updated)
 {
+	if (mlc == NULL || mlc->mfd == NULL)
+		return;
+
 	mutex_lock(&mlc->lock);
 	mlc->updated |= updated;
 	mutex_unlock(&mlc->lock);
