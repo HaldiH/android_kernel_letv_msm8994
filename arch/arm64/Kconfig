@@ -244,6 +244,19 @@ config ARCH_MSM8994
 	  This enables support for the MSM8994 chipset. If you dont
 	  know what do here, say N
 
+config MACH_LETV_MAX1
+	bool "LeEco Le Max (X900, max1)"
+	depends on ARCH_MSM8994
+	help
+	  Build the device trees for the LeEco Le Max (max1) instead of
+	  the OnePlus 2 ones.
+
+config MACH_LETV_MAX1_EARLY_DLOAD
+	bool "Arm Qualcomm download (RAM dump) mode early in boot"
+	depends on MACH_LETV_MAX1
+	help
+	  Bring-up debugging aid: any reset ends in RAM-dump mode.
+
 config ARCH_MSM8994_V1_TLBI_WA
 	bool "Enable MSM8994 v1 TLBI workaround"
 	depends on ARCH_MSM8994

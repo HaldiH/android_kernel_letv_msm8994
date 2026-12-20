@@ -12,6 +12,7 @@
 #define DEBUG		/* Enable initcall_debug */
 
 #include <linux/types.h>
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/proc_fs.h>
 #include <linux/kernel.h>
@@ -471,6 +472,25 @@ static void __init mm_init(void)
 	vmalloc_init();
 }
 
+#ifdef CONFIG_MACH_LETV_MAX1_EARLY_DLOAD
+/* Bring-up aid: arm the SBL download-mode cookie as early as possible so that
+ * any reset (panic before msm-poweroff probes, watchdog bite) ends in the
+ * Qualcomm RAM-dump mode with this kernel's memory intact. */
+static void __init max1_early_dload(void)
+{
+	void __iomem *imem = ioremap(0xfe87f000, 0x1000);
+
+	if (!imem)
+		return;
+	__raw_writel(0xE47B337D, imem);
+	__raw_writel(0xCE14091A, imem + 4);
+	mb();
+	pr_info("max1: early download mode armed\n");
+}
+#else
+static inline void max1_early_dload(void) { }
+#endif
+
 asmlinkage void __init start_kernel(void)
 {
 	char * command_line;
@@ -529,6 +549,7 @@ asmlinkage void __init start_kernel(void)
 	sort_main_extable();
 	trap_init();
 	mm_init();
+	max1_early_dload();
 
 	/*
 	 * Set up the scheduler prior starting any interrupts (such as the

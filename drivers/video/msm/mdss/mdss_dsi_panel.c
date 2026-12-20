@@ -59,7 +59,9 @@ static DEFINE_MUTEX(cabc_mutex);
 #ifdef VENDOR_EDIT  //gzm@oem add 2015-03-28
 
 #include <linux/project_info.h>
+#ifndef CONFIG_MACH_LETV_MAX1 /* OP2-only: hardcoded TE gpio 986, breaks dual-DSI */
 #define ESD_TE_Check_On
+#endif
 #ifdef ESD_TE_Check_On
 #include <linux/switch.h>
 static int irq;

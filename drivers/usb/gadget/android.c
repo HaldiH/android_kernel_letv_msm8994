@@ -2453,7 +2453,7 @@ static int mass_storage_function_init(struct android_usb_function *f,
 		return -ENOMEM;
 	}
 
-#ifndef VENDOR_EDIT//add by jiachenghui for USB VID customized & cdrom,2015-11-11
+#if !defined(VENDOR_EDIT) || defined(CONFIG_MACH_LETV_MAX1) //add by jiachenghui for USB VID customized & cdrom,2015-11-11
 	config->fsg.nluns = 1;
 	snprintf(name[0], MAX_LUN_NAME, "lun");
 	config->fsg.luns[0].removable = 1;
