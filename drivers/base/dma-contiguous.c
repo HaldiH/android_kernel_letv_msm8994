@@ -713,6 +713,11 @@ unsigned long dma_alloc_from_contiguous(struct device *dev, size_t count,
 		start = pageno + mask + 1;
 	}
 
+	if (!pfn)
+		pr_err("max1-dbg: %s(dev %s, count %zu, align %u) failed: cma base_pfn %lx count %lu in_system %d tries %d last_ret %d used %d\n",
+		       __func__, dev ? dev_name(dev) : "(null)", count, align,
+		       cma->base_pfn, cma->count, cma->in_system, tries, ret,
+		       bitmap_weight(cma->bitmap, cma->count));
 	pr_debug("%s(): returned %lx\n", __func__, pfn);
 	return pfn;
 }
