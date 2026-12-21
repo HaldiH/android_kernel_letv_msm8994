@@ -515,6 +515,18 @@ static int pil_msa_auth_modem_mdt(struct pil_desc *pil, const u8 *metadata,
 	/* Make metadata physically contiguous and 4K aligned. */
 	mdata_virt = dma_alloc_attrs(&drv->mba_mem_dev, size, &mdata_phys,
 					GFP_KERNEL, &attrs);
+	/*
+	 * CMA migration aborts with -EINTR when the task that opened the
+	 * subsystem has a fatal signal pending. A failed auth leaves the MBA
+	 * in a state where the next attempt triggers an XPU violation (TZ
+	 * reset), so fall back to the atomic DMA pool for this small buffer.
+	 */
+	if (!mdata_virt && fatal_signal_pending(current)) {
+		mdata_virt = dma_alloc_attrs(&drv->mba_mem_dev, size,
+					&mdata_phys, GFP_ATOMIC, &attrs);
+		dev_warn(pil->dev, "metadata: CMA alloc interrupted, atomic pool %s\n",
+			 mdata_virt ? "ok" : "failed");
+	}
 	if (!mdata_virt) {
 		dev_err(pil->dev, "MBA metadata buffer allocation failed\n");
 		ret = -ENOMEM;
