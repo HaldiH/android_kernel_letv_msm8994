@@ -238,9 +238,27 @@ static void halt_spmi_pmic_arbiter(void)
 	}
 }
 
+/* DEBUG (bring-up): msm_poweroff.restart_to_bl=1 turns every restart (panic,
+ * init reboot, watchdog-less reboot) into a warm reset to the bootloader, so a
+ * test kernel started with `fastboot boot` lands back in fastboot with RAM
+ * (pstore/ramoops) intact instead of booting the installed kernel. */
+static int restart_to_bl;
+module_param(restart_to_bl, int, 0644);
+
 static void msm_restart_prepare(const char *cmd)
 {
 	bool need_warm_reset = false;
+
+	if (restart_to_bl) {
+		pr_emerg("msm_restart: restart_to_bl set, cmd '%s' -> bootloader (warm)\n",
+			 cmd ? cmd : "(null)");
+		cmd = "bootloader";
+		qpnp_pon_system_pwr_off(PON_POWER_OFF_WARM_RESET);
+		qpnp_pon_set_restart_reason(PON_RESTART_REASON_BOOTLOADER);
+		__raw_writel(0x77665500, restart_reason);
+		flush_cache_all();
+		return;
+	}
 
 #ifdef CONFIG_MSM_DLOAD_MODE
 
