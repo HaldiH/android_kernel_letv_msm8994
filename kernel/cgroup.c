@@ -1638,6 +1638,13 @@ static int parse_cgroupfs_options(char *data, struct cgroup_sb_opts *opts)
 			opts->flags |= CGRP_ROOT_NOPREFIX;
 			continue;
 		}
+		/*
+		 * Android 12+ libprocessgroup mounts cpuset with cpuset_v2_mode
+		 * (v4.14+). Accept it so the mount succeeds; v1 behaviour is kept
+		 * (cpus removed on hotplug are not restored automatically).
+		 */
+		if (!strcmp(token, "cpuset_v2_mode"))
+			continue;
 		if (!strcmp(token, "clone_children")) {
 			opts->cpuset_clone_children = true;
 			continue;
