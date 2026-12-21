@@ -341,6 +341,13 @@
 			reg = <0 0x07000000 0 0x5a00000>;
 			label = "modem_mem";
 		};
+
+		ramoops_mem: ramoops_region@0 {
+			linux,reserve-contiguous-region;
+			oem,reserve-region;
+			reg = <0 0xac000000 0 0x00100000>;
+			label = "ramoops_mem";
+		};
 	};
 };
 
@@ -3794,3 +3801,12 @@
 #include "dsi-panel-sim-cmd.dtsi"
 #include "dsi-panel-sim-dualmipi0-cmd.dtsi"
 #include "dsi-panel-sim-dualmipi1-cmd.dtsi"
+
+/* pstore console/pmsg in a reserved RAM region (same as OnePlus 2): the log of a
+ * crashed boot survives a warm reset and shows up in /sys/fs/pstore. */
+&soc {
+	ramoops {
+		compatible = "ramoops";
+		linux,contiguous-region = <&ramoops_mem>;
+	};
+};
