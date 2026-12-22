@@ -37,6 +37,9 @@
 struct msm_video_device {
 	struct video_device *vdev;
 	atomic_t opened;
+	/* serialises open/close: close may wait 5 s for a dead daemon and
+	 * then frees the session a concurrent open is about to use */
+	struct mutex open_lock;
 };
 
 struct msm_queue_head {
