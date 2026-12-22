@@ -16306,6 +16306,20 @@ static int fwpath_changed_handler(const char *kmessage,
 	if (!ret) {
 		bool ready;
 
+		/*
+		 * max1: "off" unloads the driver (no-op if it already unloaded
+		 * itself). Lets the Android Wi-Fi HAL use fwpath as its driver
+		 * state control: "sta" on start, "off" on stop.
+		 */
+		if (!strncmp(kmessage, "off", 3)) {
+			if (!vos_is_load_unload_ready(__func__))
+				return -EINVAL;
+			vos_load_unload_protect(__func__);
+			ret = kickstart_driver(false, false);
+			vos_load_unload_unprotect(__func__);
+			return ret;
+		}
+
 		ret = strncmp(fwpath_mode_local, kmessage , 3);
 		mode_change = ret ? true : false;
 
