@@ -225,6 +225,8 @@ static const struct file_operations debug_shrinker_fops = {
 /*
  * Add a shrinker callback to be called from the vm.
  */
+#include "max1_shrinker_dbg.h"
+
 int register_shrinker(struct shrinker *shrinker)
 {
 	size_t size = sizeof(*shrinker->nr_deferred);
@@ -246,6 +248,7 @@ int register_shrinker(struct shrinker *shrinker)
 
 	down_write(&shrinker_rwsem);
 	list_add_tail(&shrinker->list, &shrinker_list);
+	shr_dbg_add(shrinker, __builtin_return_address(0));
 	up_write(&shrinker_rwsem);
 	return 0;
 }
@@ -267,6 +270,7 @@ void unregister_shrinker(struct shrinker *shrinker)
 {
 	down_write(&shrinker_rwsem);
 	list_del(&shrinker->list);
+	shr_dbg_del(shrinker);
 	up_write(&shrinker_rwsem);
 }
 EXPORT_SYMBOL(unregister_shrinker);
@@ -433,6 +437,8 @@ unsigned long shrink_slab(struct shrink_control *shrinkctl,
 	}
 
 	list_for_each_entry(shrinker, &shrinker_list, list) {
+		if (!shr_dbg_check(shrinker))
+			break;	/* list is corrupt past this point */
 		for_each_node_mask(shrinkctl->nid, shrinkctl->nodes_to_scan) {
 			if (!node_online(shrinkctl->nid))
 				continue;

@@ -2067,6 +2067,33 @@ SYSCALL_DEFINE6(epoll_pwait, int, epfd, struct epoll_event __user *, events,
 	return error;
 }
 
+/*
+ * max1: minimal epoll_pwait2 (5.11) for Android 16 (BLASTBufferQueue,
+ * libgui). The timespec timeout is rounded up to milliseconds and handed to
+ * epoll_pwait; NULL means wait forever.
+ */
+SYSCALL_DEFINE6(epoll_pwait2, int, epfd, struct epoll_event __user *, events,
+		int, maxevents, const struct timespec __user *, timeout,
+		const sigset_t __user *, sigmask, size_t, sigsetsize)
+{
+	struct timespec ts;
+	long ms = -1;
+
+	if (timeout) {
+		if (copy_from_user(&ts, timeout, sizeof(ts)))
+			return -EFAULT;
+		if (!timespec_valid(&ts))
+			return -EINVAL;
+		if (ts.tv_sec > (INT_MAX / MSEC_PER_SEC) - 1)
+			ms = INT_MAX;
+		else
+			ms = ts.tv_sec * MSEC_PER_SEC +
+			     DIV_ROUND_UP(ts.tv_nsec, NSEC_PER_MSEC);
+	}
+	return sys_epoll_pwait(epfd, events, maxevents, (int)ms, sigmask,
+			       sigsetsize);
+}
+
 #ifdef CONFIG_COMPAT
 COMPAT_SYSCALL_DEFINE6(epoll_pwait, int, epfd,
 			struct epoll_event __user *, events,
