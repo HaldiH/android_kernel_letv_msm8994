@@ -58,3 +58,10 @@ config NFC_NQ
 	  This enables the NFC driver for NQx based devices.
 	  This is for i2c connected version. NCI protocol logic
 	  resides in the usermode and it has no other NFC dependencies.
+
+config NFC_NXP_PN547
+	bool "NXP PN547 NCI controller (LeEco Le Max)"
+	depends on I2C
+	help
+	  Character device for the I2C connected PN547. The NCI protocol is
+	  handled in user space, no other NFC option is needed.
