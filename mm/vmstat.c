@@ -1105,11 +1105,37 @@ static const struct file_operations pagetypeinfo_file_ops = {
 	.release	= seq_release,
 };
 
+/*
+ * lmkd reads the node-wide file LRU sizes from a "per-node stats" block, which
+ * only exists since the node LRUs of 4.8. Sum the zones to provide it.
+ */
+static void zoneinfo_show_node_stats(struct seq_file *m, pg_data_t *pgdat,
+				     struct zone *zone)
+{
+	unsigned long inactive = 0, active = 0;
+	struct zone *z, *first = NULL;
+
+	for (z = pgdat->node_zones; z < pgdat->node_zones + MAX_NR_ZONES; z++) {
+		if (!populated_zone(z))
+			continue;
+		if (!first)
+			first = z;
+		inactive += zone_page_state(z, NR_INACTIVE_FILE);
+		active += zone_page_state(z, NR_ACTIVE_FILE);
+	}
+	if (zone != first)
+		return;
+	seq_printf(m, "\n  per-node stats"
+		   "\n      nr_inactive_file %lu"
+		   "\n      nr_active_file %lu", inactive, active);
+}
+
 static void zoneinfo_show_print(struct seq_file *m, pg_data_t *pgdat,
 							struct zone *zone)
 {
 	int i;
 	seq_printf(m, "Node %d, zone %8s", pgdat->node_id, zone->name);
+	zoneinfo_show_node_stats(m, pgdat, zone);
 	seq_printf(m,
 		   "\n  pages free     %lu"
 		   "\n        min      %lu"
@@ -1246,11 +1272,44 @@ static void *vmstat_next(struct seq_file *m, void *arg, loff_t *pos)
 	return (unsigned long *)m->private + *pos;
 }
 
+#ifdef CONFIG_VM_EVENT_COUNTERS
+/* Totals over all zones, as printed by kernels >= 4.8: lmkd needs them. */
+static void vmstat_show_totals(struct seq_file *m, unsigned long off)
+{
+	static const struct {
+		const char *name;
+		int last;
+	} t[] = {
+		{ "pgrefill", PGREFILL_MOVABLE },
+		{ "pgscan_kswapd", PGSCAN_KSWAPD_MOVABLE },
+		{ "pgscan_direct", PGSCAN_DIRECT_MOVABLE },
+	};
+	const int zones = PGSCAN_DIRECT_MOVABLE - PGSCAN_KSWAPD_MOVABLE;
+	unsigned long *ev = (unsigned long *)m->private +
+			    NR_VM_ZONE_STAT_ITEMS + NR_VM_WRITEBACK_STAT_ITEMS;
+	int i, j;
+
+	if (off != NR_VM_ZONE_STAT_ITEMS + NR_VM_WRITEBACK_STAT_ITEMS +
+		   PGSCAN_DIRECT_THROTTLE)
+		return;
+	for (i = 0; i < ARRAY_SIZE(t); i++) {
+		unsigned long sum = 0;
+
+		for (j = 0; j < zones; j++)
+			sum += ev[t[i].last - j];
+		seq_printf(m, "%s %lu\n", t[i].name, sum);
+	}
+}
+#else
+static inline void vmstat_show_totals(struct seq_file *m, unsigned long off) { }
+#endif
+
 static int vmstat_show(struct seq_file *m, void *arg)
 {
 	unsigned long *l = arg;
 	unsigned long off = l - (unsigned long *)m->private;
 
+	vmstat_show_totals(m, off);
 	seq_puts(m, vmstat_text[off]);
 	seq_put_decimal_ull(m, ' ', *l);
 	seq_putc(m, '\n');
